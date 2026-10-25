@@ -1793,7 +1793,20 @@ async function getCombatState() {
   };
 }
 
-setInterval(async () => {
+// Preset and My Tokens lists for the Stream Deck plugin's Refresh buttons
+// (it reads them from the bridge). Checked every 2 seconds, but a list is
+// only sent when it changed since it was last sent — plus all of them once
+// a minute, in case the bridge restarted and lost them. (It used to send
+// all four every 2 seconds: ~7,200 requests an hour, nearly all unchanged.)
+// The interval is kept on a window key so reloading this script can't
+// start a second one.
+const AVTT_PRESET_SYNC_INTERVAL_KEY = "__avttPresetSyncInterval";
+const AVTT_PRESET_RESEND_MS = 60000;
+const avttLastSentPresets = {};
+let avttLastFullPresetSend = 0;
+
+window.clearInterval(window[AVTT_PRESET_SYNC_INTERVAL_KEY]);
+window[AVTT_PRESET_SYNC_INTERVAL_KEY] = window.setInterval(async () => {
   try {
     const auraPresets = JSON.parse(
       localStorage.getItem("AURA_PRESETS") || "[]"
@@ -1838,49 +1851,39 @@ setInterval(async () => {
         a.path.localeCompare(b.path)
       );
 
-    await Promise.all([
-      fetch("http://localhost:3000/aura-presets", {
-        method: "POST",
-        headers: {
-          "Content-Type": "application/json"
-        },
-        body: JSON.stringify({
-          presets: auraPresets
-        })
-      }),
+    const resendAll =
+      Date.now() - avttLastFullPresetSend >= AVTT_PRESET_RESEND_MS;
 
-      fetch("http://localhost:3000/light-presets", {
-        method: "POST",
-        headers: {
-          "Content-Type": "application/json"
-        },
-        body: JSON.stringify({
-          presets: lightPresets
-        })
-      }),
+    const lists = [
+      ["aura-presets", { presets: auraPresets }],
+      ["light-presets", { presets: lightPresets }],
+      ["animation-presets", { presets: animationPresets }],
+      ["my-tokens", { tokens: myTokens }]
+    ];
 
-      fetch("http://localhost:3000/animation-presets", {
-        method: "POST",
-        headers: {
-          "Content-Type": "application/json"
-        },
-        body: JSON.stringify({
-          presets: animationPresets
-        })
-      }),
+    await Promise.all(
+      lists.map(async ([path, payload]) => {
+        const body = JSON.stringify(payload);
 
-      fetch("http://localhost:3000/my-tokens", {
-        method: "POST",
-        headers: {
-          "Content-Type": "application/json"
-        },
-        body: JSON.stringify({
-          tokens: myTokens
-        })
+        if (!resendAll && avttLastSentPresets[path] === body) return;
+
+        const response = await fetch(`http://localhost:3000/${path}`, {
+          method: "POST",
+          headers: {
+            "Content-Type": "application/json"
+          },
+          body
+        });
+
+        // Remembered only once the bridge has it, so a failed send is
+        // tried again on the next check.
+        if (response.ok) avttLastSentPresets[path] = body;
       })
-    ]);
+    );
+
+    if (resendAll) avttLastFullPresetSend = Date.now();
   } catch (err) {
-    // Bridge may be offline; ignore.
+    // Bridge may be offline; ignore (the next check tries again).
   }
 }, 2000);
 
@@ -4601,12 +4604,39 @@ function applyCustomConditionIcons() {
   });
 }
 
-setInterval(applyCustomConditionIcons, 500);
+// The page changes constantly while AboveVTT runs (tokens, dice log,
+// animations), so changes are gathered and the icons checked at most once
+// every 150 ms instead of once per change. A slow fallback check catches
+// anything the observer can't see (e.g. an icon whose title changed).
+// Both are kept on window keys so reloading this script can't double them.
+const AVTT_CONDITION_ICON_INTERVAL_KEY = "__avttConditionIconInterval";
+const AVTT_CONDITION_ICON_OBSERVER_KEY = "__avttConditionIconObserver";
+let avttConditionIconsQueued = false;
 
-new MutationObserver(applyCustomConditionIcons).observe(document.documentElement, {
+function queueCustomConditionIcons() {
+  if (avttConditionIconsQueued) return;
+  avttConditionIconsQueued = true;
+  window.setTimeout(() => {
+    avttConditionIconsQueued = false;
+    applyCustomConditionIcons();
+  }, 150);
+}
+
+window.clearInterval(window[AVTT_CONDITION_ICON_INTERVAL_KEY]);
+window[AVTT_CONDITION_ICON_INTERVAL_KEY] = window.setInterval(
+  applyCustomConditionIcons,
+  3000
+);
+
+window[AVTT_CONDITION_ICON_OBSERVER_KEY]?.disconnect();
+window[AVTT_CONDITION_ICON_OBSERVER_KEY] = new MutationObserver(
+  queueCustomConditionIcons
+);
+window[AVTT_CONDITION_ICON_OBSERVER_KEY].observe(document.documentElement, {
   childList: true,
   subtree: true
 });
+applyCustomConditionIcons();
 
 
 
