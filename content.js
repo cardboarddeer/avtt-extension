@@ -1,6 +1,11 @@
 document.documentElement.setAttribute("data-avtt-extension-id", chrome.runtime.id);
 console.log("AVTT Bridge content loaded");
 
+// Combat state sending (see the AVTT_COMBAT_STATE listener below).
+const AVTT_COMBAT_FULL_RESEND_MS = 60000;
+let avttLastCombatBody = null;
+let avttLastCombatFullSend = 0;
+
 const script = document.createElement("script");
 script.src = chrome.runtime.getURL("inject.js");
 document.documentElement.appendChild(script);
@@ -51,11 +56,38 @@ window.addEventListener("message", (event) => {
   if (event.source !== window) return;
   if (event.data?.type !== "AVTT_COMBAT_STATE") return;
 
+  // The combat state comes every second but is usually unchanged (and with
+  // PC card images it's ~1 MB), so the full state is only sent when it
+  // changed — or once a minute to be safe. Otherwise the bridge just gets
+  // a small "still connected" ping, which keeps the Player Tracker
+  // showing AboveVTT as connected.
+  const { time, ...rest } = event.data.combatState || {};
+  const body = JSON.stringify(rest);
+  const now = Date.now();
+
+  if (body === avttLastCombatBody && now - avttLastCombatFullSend < AVTT_COMBAT_FULL_RESEND_MS) {
+    fetch("http://localhost:3000/combat-state-alive", { method: "POST" })
+      .then((response) => response.json())
+      .then((reply) => {
+        // The bridge has no state (it restarted): send it all next time.
+        if (!reply?.ok) avttLastCombatBody = null;
+      })
+      .catch(() => {});
+    return;
+  }
+
   fetch("http://localhost:3000/combat-state", {
     method: "POST",
     headers: { "Content-Type": "application/json" },
     body: JSON.stringify(event.data.combatState)
-  }).catch(() => {});
+  })
+    .then((response) => {
+      if (response.ok) {
+        avttLastCombatBody = body;
+        avttLastCombatFullSend = now;
+      }
+    })
+    .catch(() => {});
 });
 
 window.addEventListener("message", (event) => {

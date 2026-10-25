@@ -1529,6 +1529,34 @@ async function renderPlayerCard(
     "image/png"
   );
 }
+// The once-a-second combat update (getCombatState) sends every PC's card
+// images. Drawing them is the expensive part (a canvas and a PNG each, 7
+// per PC), and a card only changes when one of the fields it shows changes,
+// so the last image of each card is kept and reused until then. One entry
+// per PC per card, kept on a window key so a script reload reuses it.
+const AVTT_PLAYER_CARD_FIELDS = [
+  "name", "hp", "maxHp", "tempHp", "armorClass", "speed", "darkvision",
+  "abilities", "abilitySaves", "proficiencyBonus", "passivePerception",
+  "passiveInsight", "spellSaveDc", "grappleDc", "deathSaveInfo"
+];
+
+window.__avttPlayerCardCache ??= new Map();
+
+async function renderPlayerCardCached(pc, page = "combat") {
+  const cache = window.__avttPlayerCardCache;
+  const slot = `${pc?.id ?? pc?.name}|${page}`;
+  const key = JSON.stringify(
+    AVTT_PLAYER_CARD_FIELDS.map(field => pc?.[field] ?? null)
+  );
+
+  const cached = cache.get(slot);
+  if (cached && cached.key === key) return cached.image;
+
+  const image = await renderPlayerCard(pc, page);
+  cache.set(slot, { key, image });
+  return image;
+}
+
 function getInitiativeTrackerState() {
   const rows = [
     ...document.querySelectorAll(
@@ -1665,43 +1693,43 @@ async function getCombatState() {
   for (const pc of pcs) {
     pc.cardImages = {
       combat:
-        await renderPlayerCard(
+        await renderPlayerCardCached(
           pc,
           "combat"
         ),
 
       reference1:
-        await renderPlayerCard(
+        await renderPlayerCardCached(
           pc,
           "reference1"
         ),
 
       reference2:
-        await renderPlayerCard(
+        await renderPlayerCardCached(
           pc,
           "reference2"
         ),
 
       abilities1:
-        await renderPlayerCard(
+        await renderPlayerCardCached(
           pc,
           "abilities1"
         ),
 
       abilities2:
-        await renderPlayerCard(
+        await renderPlayerCardCached(
           pc,
           "abilities2"
         ),
 
       abilities1Save:
-        await renderPlayerCard(
+        await renderPlayerCardCached(
           pc,
           "abilities1Save"
         ),
 
       abilities2Save:
-        await renderPlayerCard(
+        await renderPlayerCardCached(
           pc,
           "abilities2Save"
         )
@@ -1735,43 +1763,43 @@ async function getCombatState() {
   if (selectedTokenState) {
     selectedTokenState.cardImages = {
       combat:
-        await renderPlayerCard(
+        await renderPlayerCardCached(
           selectedTokenState,
           "combat"
         ),
 
       reference1:
-        await renderPlayerCard(
+        await renderPlayerCardCached(
           selectedTokenState,
           "reference1"
         ),
 
       reference2:
-        await renderPlayerCard(
+        await renderPlayerCardCached(
           selectedTokenState,
           "reference2"
         ),
 
       abilities1:
-        await renderPlayerCard(
+        await renderPlayerCardCached(
           selectedTokenState,
           "abilities1"
         ),
 
       abilities2:
-        await renderPlayerCard(
+        await renderPlayerCardCached(
           selectedTokenState,
           "abilities2"
         ),
 
       abilities1Save:
-        await renderPlayerCard(
+        await renderPlayerCardCached(
           selectedTokenState,
           "abilities1Save"
         ),
 
       abilities2Save:
-        await renderPlayerCard(
+        await renderPlayerCardCached(
           selectedTokenState,
           "abilities2Save"
         )
