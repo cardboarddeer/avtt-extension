@@ -10,6 +10,18 @@ const script = document.createElement("script");
 script.src = chrome.runtime.getURL("inject.js");
 document.documentElement.appendChild(script);
 
+// Rolls and commands are polled only in the AboveVTT tab. Every
+// dndbeyond.com tab runs this script, and the bridge hands each command to
+// whichever tab asks first, so a compendium or campaign tab used to take
+// (and lose) Stream Deck presses. inject.js only sends AVTT_COMBAT_STATE
+// where AboveVTT's TOKEN_OBJECTS exists, so the first one starts polling.
+let avttCommandPollingStarted = false;
+
+function avttStartCommandPolling() {
+  if (avttCommandPollingStarted) return;
+  avttCommandPollingStarted = true;
+  console.log("AVTT Bridge: AboveVTT page found, polling for Stream Deck commands");
+
 setInterval(() => {
   chrome.runtime.sendMessage({ type: "GET_LATEST_ROLL" }, (roll) => {
     if (!roll) return;
@@ -50,11 +62,14 @@ setInterval(() => {
     }, "*");
   });
 }, 250);
+}
 
 
 window.addEventListener("message", (event) => {
   if (event.source !== window) return;
   if (event.data?.type !== "AVTT_COMBAT_STATE") return;
+
+  avttStartCommandPolling();
 
   // The combat state comes every second but is usually unchanged (and with
   // PC card images it's ~1 MB), so the full state is only sent when it
