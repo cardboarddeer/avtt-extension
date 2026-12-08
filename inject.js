@@ -1919,6 +1919,9 @@ const AVTT_COMBAT_STATE_INTERVAL_KEY =
   "__avttCombatStateInterval";
 
 async function sendCombatStateToBridge() {
+  // Auto Remove for condition timers hooks AboveVTT's combat tracker once
+  // it has loaded (a check of one flag after that).
+  avttInstallConditionAutoRemove();
   try {
     const combatState =
       await getCombatState();
@@ -4602,6 +4605,306 @@ const AVTT_BUILT_IN_CONDITIONS = new Set([
   "Bardic Inspiration",
   "Hasted"
 ]);
+
+// Turns a condition on or off on one token (the Stream Deck's condition
+// buttons, through "toggleCondition"; also the timer's Auto Remove below).
+// `cmd.duration` (rounds) starts AboveVTT's own condition timer on a
+// condition it adds: the badge on the condition counts down at the end of
+// the creature's turns in the combat tracker.
+function avttToggleConditionOnToken(token, cmd, mode, condition) {
+
+  if (mode === "customMarker") {
+    const color = String(cmd.markerColor || "#ff0000");
+    const text = String(cmd.markerText || condition || "").trim();
+
+    const customConditions = token.options.custom_conditions || [];
+    const existing = customConditions.find(c =>
+      String(c.name || "").toLowerCase() === color.toLowerCase()
+    );
+
+    if (!existing) {
+      token.addCondition(color, text);
+      avttSetConditionTimer(token, color, cmd);
+    } else if (String(existing.text || "") === text) {
+      token.removeCondition(color);
+    } else {
+      token.removeCondition(color);
+      token.addCondition(color, text);
+      avttSetConditionTimer(token, color, cmd);
+    }
+
+    token.place_sync_persist();
+
+    console.log("toggleCustomMarker:", {
+      color,
+      text
+    });
+
+    return;
+  }
+
+  const nativeConditions = token.options.conditions || [];
+  const customConditions = token.options.custom_conditions || [];
+
+  const hasNativeCondition = nativeConditions.some(c => {
+    const name = typeof c === "string" ? c : c.name;
+    return String(name || "").toLowerCase() === condition.toLowerCase();
+  });
+
+  const hasCustomCondition = customConditions.some(c => {
+    const name = typeof c === "string" ? c : c.name || c.text;
+    return String(name || "").toLowerCase() === condition.toLowerCase();
+  });
+
+  const isPc =
+    token.options?.itemType === "pc" &&
+    token.options?.characterId;
+
+  if (isPc) {
+    const characterId =
+      String(token.options.characterId);
+
+    const ddbConditions = new Set([
+      "blinded",
+      "charmed",
+      "deafened",
+      "exhaustion",
+      "frightened",
+      "grappled",
+      "incapacitated",
+      "invisible",
+      "paralyzed",
+      "petrified",
+      "poisoned",
+      "prone",
+      "restrained",
+      "stunned",
+      "unconscious"
+    ]);
+
+    const conditionKey =
+      condition.trim().toLowerCase();
+
+    const currentConditions = (
+      token.options.conditions || []
+    ).map(entry => {
+      if (typeof entry === "string") {
+        return {
+          name: entry,
+          level: null
+        };
+      }
+
+      return {
+        ...entry,
+        name: String(entry?.name || ""),
+        level: entry?.level ?? null
+      };
+    }).filter(entry => entry.name);
+
+    const nextConditions =
+      hasNativeCondition
+        ? currentConditions.filter(entry =>
+            String(entry.name || "")
+              .toLowerCase() !==
+            conditionKey
+          )
+        : [
+            ...currentConditions,
+            {
+              name: condition,
+              level: null,
+              ...avttConditionTimerFields(cmd)
+            }
+          ];
+
+    if (ddbConditions.has(conditionKey)) {
+      token.options.conditions =
+        nextConditions.map(entry => ({
+          ...entry
+        }));
+
+      const pcConditions =
+        nextConditions.filter(entry =>
+          ddbConditions.has(
+            String(entry.name || "")
+              .toLowerCase()
+          )
+        );
+
+      const pc =
+        (window.pcs || []).find(entry =>
+          String(entry.characterId) ===
+            characterId ||
+          entry.name === token.options?.name
+        );
+
+      if (pc) {
+        pc.conditions =
+          pcConditions.map(entry => ({
+            ...entry
+          }));
+      }
+
+      window.update_pc_with_data?.(
+        characterId,
+        {
+          conditions:
+            pcConditions.map(entry => ({
+              ...entry
+            }))
+        }
+      );
+
+      console.log(
+        "toggleCondition: updated PC sheet condition",
+        {
+          characterId,
+          token: token.options?.name,
+          condition,
+          active: !hasNativeCondition,
+          conditions: pcConditions
+        }
+      );
+    } else {
+      // Non-D&D effects belong only in custom_conditions.
+      // Remove any native duplicate left by older behavior.
+      token.options.conditions =
+                       currentConditions
+          .filter(entry =>
+            String(entry.name || "")
+              .toLowerCase() !==
+            conditionKey
+          )
+          .map(entry => ({
+            ...entry
+          }));
+
+      const currentCustomConditions = [
+        ...(token.options.custom_conditions || [])
+      ];
+
+      const nextCustomConditions =
+        hasCustomCondition
+          ? currentCustomConditions.filter(entry => {
+              const name =
+                typeof entry === "string"
+                  ? entry
+                  : entry?.name || entry?.text;
+
+              return String(name || "")
+                .toLowerCase() !==
+                conditionKey;
+            })
+          : [
+              ...currentCustomConditions,
+              {
+                name: condition,
+                text: "",
+                ...avttConditionTimerFields(cmd)
+              }
+            ];
+
+      token.options.custom_conditions =
+        nextCustomConditions.map(entry =>
+          typeof entry === "string"
+            ? {
+                name: entry,
+                text: ""
+              }
+            : {
+                ...entry
+              }
+        );
+
+      console.log(
+        "toggleCondition: updated AVTT token condition",
+        {
+          characterId,
+          token: token.options?.name,
+          condition,
+          active: !hasCustomCondition,
+          customConditions:
+            token.options.custom_conditions
+        }
+      );
+    }
+
+    token.place_sync_persist();
+    return;
+  }
+
+  if (hasNativeCondition || hasCustomCondition) {
+    token.removeCondition(condition);
+  } else {
+    token.addCondition(condition);
+    avttSetConditionTimer(token, condition, cmd);
+  }
+
+  token.place_sync_persist();
+}
+
+// AboveVTT's condition timer fields for a button's settings: { duration }
+// in rounds, plus our avttAutoRemove flag when Auto Remove is on. Empty
+// with no duration.
+function avttConditionTimerFields(cmd) {
+  const duration = parseInt(cmd?.duration, 10);
+  if (!(duration > 0)) return {};
+  return cmd.removeOnTurnStart ? { duration, avttAutoRemove: true } : { duration };
+}
+
+// Puts the timer on a condition just added to `token` (and its copy in
+// all_token_objects), found by name.
+function avttSetConditionTimer(token, name, cmd) {
+  const fields = avttConditionTimerFields(cmd);
+  if (!fields.duration) return;
+  const key = String(name || "").toLowerCase();
+  const copies = [token, window.all_token_objects?.[token.options?.id]].filter(Boolean);
+  copies.forEach(t => {
+    [t.options?.conditions, t.options?.custom_conditions].forEach(list => {
+      (list || []).forEach(entry => {
+        if (entry && typeof entry === "object" && String(entry.name || "").toLowerCase() === key) Object.assign(entry, fields);
+      });
+    });
+  });
+}
+
+// Auto Remove: AboveVTT counts a timer down (adjust_condition_duration,
+// -1) when the creature's turn ends, and only marks it "expired" at 0; a
+// condition the Stream Deck added with Auto Remove is taken off instead.
+// Wraps AboveVTT's function once (installed from the combat-state sender,
+// which already runs every second, so no new timer).
+function avttRemoveExpiredConditions(token) {
+  const expired = [
+    ...(token.options?.conditions || []),
+    ...(token.options?.custom_conditions || [])
+  ].filter(entry => entry && typeof entry === "object" && entry.avttAutoRemove && parseInt(entry.duration, 10) <= 0);
+  expired.forEach(entry => {
+    const name = String(entry.name || "");
+    if (/^#[0-9a-f]{3,8}$/i.test(name)) {
+      avttToggleConditionOnToken(token, { mode: "customMarker", markerColor: name, markerText: String(entry.text || "") }, "customMarker", name);
+    } else {
+      avttToggleConditionOnToken(token, { mode: "condition", condition: name }, "condition", name);
+    }
+    console.log("Auto Remove: timer ran out", { token: token.options?.name, condition: name });
+  });
+}
+
+function avttInstallConditionAutoRemove() {
+  if (window.__avttConditionAutoRemoveWrapped) return;
+  const original = window.adjust_condition_duration;
+  if (typeof original !== "function") return;
+  window.adjust_condition_duration = function (token, amt) {
+    const changed = original.apply(this, arguments);
+    try {
+      if (amt < 0 && token?.options) avttRemoveExpiredConditions(token);
+    } catch (error) {
+      console.warn("Auto Remove failed:", error);
+    }
+    return changed;
+  };
+  window.__avttConditionAutoRemoveWrapped = true;
+}
 
 function avttCustomConditionToFilename(name) {
   return String(name || "")
@@ -10946,237 +11249,14 @@ const AVTT_AOE_STYLES = [
     const mode = cmd.mode || "condition";
     const condition = String(cmd.condition || "Prone");
 
+    avttInstallConditionAutoRemove();
     CURRENTLY_SELECTED_TOKENS.forEach(id => {
       const token = window.TOKEN_OBJECTS[id];
       if (!token) return;
-
-      if (mode === "customMarker") {
-        const color = String(cmd.markerColor || "#ff0000");
-        const text = String(cmd.markerText || condition || "").trim();
-
-        const customConditions = token.options.custom_conditions || [];
-        const existing = customConditions.find(c =>
-          String(c.name || "").toLowerCase() === color.toLowerCase()
-        );
-
-        if (!existing) {
-          token.addCondition(color, text);
-        } else if (String(existing.text || "") === text) {
-          token.removeCondition(color);
-        } else {
-          token.removeCondition(color);
-          token.addCondition(color, text);
-        }
-
-        token.place_sync_persist();
-
-        console.log("toggleCustomMarker:", {
-          color,
-          text
-        });
-
-        return;
-      }
-
-      const nativeConditions = token.options.conditions || [];
-      const customConditions = token.options.custom_conditions || [];
-
-      const hasNativeCondition = nativeConditions.some(c => {
-        const name = typeof c === "string" ? c : c.name;
-        return String(name || "").toLowerCase() === condition.toLowerCase();
-      });
-
-      const hasCustomCondition = customConditions.some(c => {
-        const name = typeof c === "string" ? c : c.name || c.text;
-        return String(name || "").toLowerCase() === condition.toLowerCase();
-      });
-
-      const isPc =
-        token.options?.itemType === "pc" &&
-        token.options?.characterId;
-
-      if (isPc) {
-        const characterId =
-          String(token.options.characterId);
-
-        const ddbConditions = new Set([
-          "blinded",
-          "charmed",
-          "deafened",
-          "exhaustion",
-          "frightened",
-          "grappled",
-          "incapacitated",
-          "invisible",
-          "paralyzed",
-          "petrified",
-          "poisoned",
-          "prone",
-          "restrained",
-          "stunned",
-          "unconscious"
-        ]);
-
-        const conditionKey =
-          condition.trim().toLowerCase();
-
-        const currentConditions = (
-          token.options.conditions || []
-        ).map(entry => {
-          if (typeof entry === "string") {
-            return {
-              name: entry,
-              level: null
-            };
-          }
-
-          return {
-            ...entry,
-            name: String(entry?.name || ""),
-            level: entry?.level ?? null
-          };
-        }).filter(entry => entry.name);
-
-        const nextConditions =
-          hasNativeCondition
-            ? currentConditions.filter(entry =>
-                String(entry.name || "")
-                  .toLowerCase() !==
-                conditionKey
-              )
-            : [
-                ...currentConditions,
-                {
-                  name: condition,
-                  level: null
-                }
-              ];
-
-        if (ddbConditions.has(conditionKey)) {
-          token.options.conditions =
-            nextConditions.map(entry => ({
-              ...entry
-            }));
-
-          const pcConditions =
-            nextConditions.filter(entry =>
-              ddbConditions.has(
-                String(entry.name || "")
-                  .toLowerCase()
-              )
-            );
-
-          const pc =
-            (window.pcs || []).find(entry =>
-              String(entry.characterId) ===
-                characterId ||
-              entry.name === token.options?.name
-            );
-
-          if (pc) {
-            pc.conditions =
-              pcConditions.map(entry => ({
-                ...entry
-              }));
-          }
-
-          window.update_pc_with_data?.(
-            characterId,
-            {
-              conditions:
-                pcConditions.map(entry => ({
-                  ...entry
-                }))
-            }
-          );
-
-          console.log(
-            "toggleCondition: updated PC sheet condition",
-            {
-              characterId,
-              token: token.options?.name,
-              condition,
-              active: !hasNativeCondition,
-              conditions: pcConditions
-            }
-          );
-        } else {
-          // Non-D&D effects belong only in custom_conditions.
-          // Remove any native duplicate left by older behavior.
-          token.options.conditions =
-                           currentConditions
-              .filter(entry =>
-                String(entry.name || "")
-                  .toLowerCase() !==
-                conditionKey
-              )
-              .map(entry => ({
-                ...entry
-              }));
-
-          const currentCustomConditions = [
-            ...(token.options.custom_conditions || [])
-          ];
-
-          const nextCustomConditions =
-            hasCustomCondition
-              ? currentCustomConditions.filter(entry => {
-                  const name =
-                    typeof entry === "string"
-                      ? entry
-                      : entry?.name || entry?.text;
-
-                  return String(name || "")
-                    .toLowerCase() !==
-                    conditionKey;
-                })
-              : [
-                  ...currentCustomConditions,
-                  {
-                    name: condition,
-                    text: ""
-                  }
-                ];
-
-          token.options.custom_conditions =
-            nextCustomConditions.map(entry =>
-              typeof entry === "string"
-                ? {
-                    name: entry,
-                    text: ""
-                  }
-                : {
-                    ...entry
-                  }
-            );
-
-          console.log(
-            "toggleCondition: updated AVTT token condition",
-            {
-              characterId,
-              token: token.options?.name,
-              condition,
-              active: !hasCustomCondition,
-              customConditions:
-                token.options.custom_conditions
-            }
-          );
-        }
-
-        token.place_sync_persist();
-        return;
-      }
-
-      if (hasNativeCondition || hasCustomCondition) {
-        token.removeCondition(condition);
-      } else {
-        token.addCondition(condition);
-      }
-
-      token.place_sync_persist();
+      avttToggleConditionOnToken(token, cmd, mode, condition);
     });
 
-    console.log("toggleCondition:", condition);
+    console.log("toggleCondition:", condition, cmd.duration ? `(${cmd.duration} rounds${cmd.removeOnTurnStart ? ", auto remove" : ""})` : "");
     return;
   }
 
