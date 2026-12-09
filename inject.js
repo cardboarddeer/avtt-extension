@@ -1922,6 +1922,8 @@ async function sendCombatStateToBridge() {
   // Auto Remove for condition timers hooks AboveVTT's combat tracker once
   // it has loaded (a check of one flag after that).
   avttInstallConditionAutoRemove();
+  // Info boxes for AboveVTT's statuses (a check of one flag after that).
+  avttAddStatusDescriptions();
   try {
     const combatState =
       await getCombatState();
@@ -4887,6 +4889,330 @@ function avttRemoveExpiredConditions(token) {
       avttToggleConditionOnToken(token, { mode: "condition", condition: name }, "condition", name);
     }
     console.log("Auto Remove: timer ran out", { token: token.options?.name, condition: name });
+  });
+}
+
+// Info boxes for AboveVTT's own statuses: hovering a condition on a token
+// shows its rules when AboveVTT's CONDITIONS list has text for its name
+// (filled from D&D Beyond for the 15 conditions, plus Bloodied and
+// Burning). These statuses have none, so they're added here (2024 rules),
+// once, and only where AboveVTT has no text of its own.
+const AVTT_STATUS_DESCRIPTIONS = {
+  "Concentration(Reminder)":
+    "<p>Some spells and effects last only while their creator keeps <b>Concentration</b>. It ends if the creator casts or starts another Concentration effect, has the Incapacitated condition, or dies.</p>" +
+    "<p><b>Taking damage:</b> make a Constitution saving throw to keep it. DC 10 or half the damage taken, whichever is higher (max DC 30).</p>",
+  "Reaction Used":
+    "<p>This creature has taken its <b>Reaction</b> (for example an Opportunity Attack or a spell like Shield) and can't take another until the start of its next turn.</p>",
+  "Flying":
+    "<p>This creature is <b>flying</b>. It falls if it has the Incapacitated or Prone condition or its Fly Speed drops to 0, unless it can hover.</p>",
+  "Rage":
+    "<p>While raging (Barbarian, no Heavy armor):</p><ul>" +
+    "<li>Resistance to Bludgeoning, Piercing and Slashing damage.</li>" +
+    "<li>Bonus to damage with Strength attacks (Rage Damage).</li>" +
+    "<li>Advantage on Strength checks and Strength saving throws.</li>" +
+    "<li>Can't cast spells or keep Concentration.</li></ul>" +
+    "<p>Lasts until the end of the Barbarian's next turn, extended by attacking, forcing a saving throw or using a Bonus Action; up to 10 minutes. Ends early in Heavy armor or with the Incapacitated condition.</p>",
+  "Blessed":
+    "<p><b>Bless:</b> whenever this creature makes an attack roll or a saving throw, it adds <b>1d4</b> to the roll. (Concentration, up to 1 minute.)</p>",
+  "Baned":
+    "<p><b>Bane:</b> whenever this creature makes an attack roll or a saving throw, it subtracts <b>1d4</b> from the roll. (Concentration, up to 1 minute.)</p>",
+  "Advantage":
+    "<p>This creature has <b>Advantage</b>: on the D20 Test it applies to, roll two d20s and use the higher. Advantage and Disadvantage on the same roll cancel out.</p>",
+  "Disadvantage":
+    "<p>This creature has <b>Disadvantage</b>: on the D20 Test it applies to, roll two d20s and use the lower. Advantage and Disadvantage on the same roll cancel out.</p>",
+  "Bardic Inspiration":
+    "<p>This creature has a <b>Bardic Inspiration</b> die (d6, larger at higher Bard levels). Once within the hour, when it fails a D20 Test, it can roll the die and add the number to the d20, possibly turning the failure into a success. The die is used up when rolled.</p>",
+  "Hasted":
+    "<p><b>Haste:</b></p><ul>" +
+    "<li>Speed doubled; +2 to Armor Class; Advantage on Dexterity saving throws.</li>" +
+    "<li>An extra action each turn: Attack (one attack only), Dash, Disengage, Hide or Utilize.</li></ul>" +
+    "<p>When the spell ends, it has the Incapacitated condition and a Speed of 0 until the end of its next turn. (Concentration, up to 1 minute.)</p>"
+};
+
+// Your own info text (a condition button's Info Text), saved in this
+// browser by condition name ("Hexed", or a marker's color "#ff0000"), so
+// it's back after a reload. It replaces any other text for that name.
+const AVTT_CONDITION_INFO_KEY = "avtt-condition-info";
+
+function avttLoadConditionInfo() {
+  try {
+    const saved = JSON.parse(localStorage.getItem(AVTT_CONDITION_INFO_KEY) || "{}");
+    return saved && typeof saved === "object" ? saved : {};
+  } catch {
+    return {};
+  }
+}
+
+// An info box's HTML from a saved entry: the text (blank lines start
+// paragraphs) or { text, title, tag }. With no text (a tag only), the
+// condition's own text is kept. The title and tag ride along as hidden
+// data-avtt-title / data-avtt-tag marks that avttInstallTooltipTitles
+// puts in the box's header (AboveVTT writes the condition's name, a
+// marker's color "#ffff00", and "Condition" there).
+function avttInfoTextToHtml(saved, ownHtml = "") {
+  const esc = t => String(t).replace(/[&<>"]/g, c => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;" })[c]);
+  const entry = saved && typeof saved === "object" ? saved : { text: saved };
+  const title = String(entry.title || "").trim();
+  const tag = String(entry.tag || "").trim();
+  const marks =
+    (title ? `<span data-avtt-title="${esc(title)}" hidden></span>` : "") +
+    (tag ? `<span data-avtt-tag="${esc(tag)}" hidden></span>` : "");
+  const text = String(entry.text || "").trim();
+  return marks + (text ? avttMarkdownToHtml(text) : ownHtml);
+}
+
+// A small, safe Markdown for Info Text: the text is escaped first, then
+// **bold**, *italic* or _italic_, ~~strikethrough~~, `code`,
+// [links](https://...), "# " / "## " headings, "- " or "* " bullet lists,
+// "1. " numbered lists and "> " quotes. Blank lines start paragraphs; a
+// single line break stays a line break.
+function avttMarkdownToHtml(text) {
+  const esc = t => String(t).replace(/[&<>"]/g, c => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;" })[c]);
+  const inline = t => esc(t)
+    .replace(/`([^`]+)`/g, "<code>$1</code>")
+    .replace(/\*\*(.+?)\*\*/g, "<b>$1</b>")
+    .replace(/__(.+?)__/g, "<b>$1</b>")
+    .replace(/~~(.+?)~~/g, "<s>$1</s>")
+    .replace(/(^|[^*\w])\*(?!\s)(.+?)\*(?!\w)/g, "$1<i>$2</i>")
+    .replace(/(^|[^_\w])_(?!\s)(.+?)_(?!\w)/g, "$1<i>$2</i>")
+    .replace(/\[([^\]]+)\]\((https?:\/\/[^\s)]+)\)/g, '<a href="$2" target="_blank" rel="noopener noreferrer">$1</a>');
+  return String(text)
+    .trim()
+    .split(/\n\s*\n/)
+    .map(block => {
+      const lines = block.split("\n").map(l => l.trim()).filter(Boolean);
+      if (lines.every(l => /^[-*•]\s+/.test(l))) {
+        return `<ul>${lines.map(l => `<li>${inline(l.replace(/^[-*•]\s+/, ""))}</li>`).join("")}</ul>`;
+      }
+      if (lines.every(l => /^\d+[.)]\s+/.test(l))) {
+        return `<ol>${lines.map(l => `<li>${inline(l.replace(/^\d+[.)]\s+/, ""))}</li>`).join("")}</ol>`;
+      }
+      if (lines.every(l => /^>\s?/.test(l))) {
+        return `<blockquote>${lines.map(l => inline(l.replace(/^>\s?/, ""))).join("<br>")}</blockquote>`;
+      }
+      return lines
+        .map(l => {
+          const heading = l.match(/^(#{1,3})\s+(.*)$/);
+          return heading ? `<h${heading[1].length + 3}>${inline(heading[2])}</h${heading[1].length + 3}>` : null;
+        })
+        .reduce((out, h, i) => {
+          if (h) return out.concat({ h });
+          const last = out[out.length - 1];
+          if (last && "p" in last) last.p.push(inline(lines[i]));
+          else out.push({ p: [inline(lines[i])] });
+          return out;
+        }, [])
+        .map(part => ("h" in part ? part.h : `<p>${part.p.join("<br>")}</p>`))
+        .join("");
+    })
+    .join("");
+}
+
+// A condition's text before any of ours (D&D Beyond's, or the statuses'
+// below), kept the first time it's replaced, for a tag-only entry.
+function avttOwnConditionHtml(name) {
+  window.__avttOwnConditionHtml ??= {};
+  if (!(name in window.__avttOwnConditionHtml)) {
+    window.__avttOwnConditionHtml[name] = String(window.CONDITIONS?.[name] || "").replace(/<span data-avtt-(title|tag)="[^"]*" hidden><\/span>/g, "");
+  }
+  return window.__avttOwnConditionHtml[name];
+}
+
+// Saves a button's Info Text, title (a marker's) and tag for `name`, and
+// shows them from now on. Needs a text or a tag.
+function avttSetConditionInfo(name, { text = "", title = "", tag = "" } = {}) {
+  const key = String(name || "").trim();
+  const value = {};
+  if (String(text).trim()) value.text = String(text).trim();
+  if (String(title).trim()) value.title = String(title).trim();
+  if (String(tag).trim()) value.tag = String(tag).trim();
+  if (!key || (!value.text && !value.tag)) return;
+  const saved = avttLoadConditionInfo();
+  if (JSON.stringify(saved[key]) !== JSON.stringify(value)) {
+    saved[key] = value;
+    try {
+      localStorage.setItem(AVTT_CONDITION_INFO_KEY, JSON.stringify(saved));
+    } catch {
+      // Not saved: still shown until the page reloads.
+    }
+  }
+  if (window.CONDITIONS && typeof window.CONDITIONS === "object") {
+    window.CONDITIONS[key] = avttInfoTextToHtml(value, avttOwnConditionHtml(key));
+  }
+}
+
+// The header of a condition's info box: a data-avtt-title replaces the
+// name (a marker's color) and a data-avtt-tag the "Condition" tag. Wraps
+// AboveVTT's setup_tooltip_flyout once.
+function avttInstallTooltipTitles() {
+  if (window.__avttTooltipTitlesWrapped) return;
+  const original = window.setup_tooltip_flyout;
+  if (typeof original !== "function") return;
+  window.setup_tooltip_flyout = function (flyout, html, ...rest) {
+    if (typeof html === "string" && html.includes("data-avtt-")) {
+      const title = html.match(/data-avtt-title="([^"]*)"/)?.[1];
+      const tag = html.match(/data-avtt-tag="([^"]*)"/)?.[1];
+      if (title) html = html.replace(/(<div class="tooltip-header-text">)[\s\S]*?(<\/div>)/, `$1${title}$2`);
+      if (tag) html = html.replace(/(<div class="tooltip-header-identifier[^"]*">)[\s\S]*?(<\/div>)/, `$1${tag}$2`);
+    }
+    return original.call(this, flyout, html, ...rest);
+  };
+  window.__avttTooltipTitlesWrapped = true;
+}
+
+// Tags for the statuses above (instead of "Condition").
+const AVTT_STATUS_TAGS = {
+  "Concentration(Reminder)": "Status",
+  "Reaction Used": "Status",
+  "Flying": "Status",
+  "Rage": "Class Feature",
+  "Blessed": "Spell",
+  "Baned": "Spell",
+  "Advantage": "Rule",
+  "Disadvantage": "Rule",
+  "Bardic Inspiration": "Class Feature",
+  "Hasted": "Spell"
+};
+
+function avttAddStatusDescriptions() {
+  avttInstallTooltipTitles();
+  if (window.__avttStatusDescriptionsAdded) return;
+  // Wait for AboveVTT to fill CONDITIONS from D&D Beyond (it would replace
+  // ours for the same names).
+  if (!window.CONDITIONS || typeof window.CONDITIONS !== "object" || !window.CONDITIONS.Blinded) return;
+  Object.entries(AVTT_STATUS_DESCRIPTIONS).forEach(([name, html]) => {
+    if (!window.CONDITIONS[name]) {
+      window.CONDITIONS[name] = html;
+      window.CONDITIONS[name] = avttInfoTextToHtml({ tag: AVTT_STATUS_TAGS[name] }, avttOwnConditionHtml(name));
+    }
+  });
+  // Your own (a button's Info Text, title and tag) last, so they win.
+  Object.entries(avttLoadConditionInfo()).forEach(([name, saved]) => {
+    window.CONDITIONS[name] = avttInfoTextToHtml(saved, avttOwnConditionHtml(name));
+  });
+  window.__avttStatusDescriptionsAdded = true;
+}
+
+// Whether a press of this button would remove the condition from `token`
+// (it has it; a Custom Marker only with the same text), as
+// avttToggleConditionOnToken decides.
+function avttTokenHasCondition(token, mode, condition, cmd) {
+  const custom = token.options?.custom_conditions || [];
+  if (mode === "customMarker") {
+    const color = String(cmd.markerColor || "#ff0000").toLowerCase();
+    const text = String(cmd.markerText || condition || "").trim();
+    const existing = custom.find(c => String(c?.name || "").toLowerCase() === color);
+    return !!existing && String(existing.text || "") === text;
+  }
+  const key = String(condition || "").toLowerCase();
+  const named = entry => String((typeof entry === "string" ? entry : entry?.name || entry?.text) || "").toLowerCase() === key;
+  return (token.options?.conditions || []).some(named) || custom.some(named);
+}
+
+// The condition buttons' "Ask for Duration" prompt: the rounds (filled in
+// with the button's Duration, if any) and Add / Add (Remove with Timer),
+// or Cancel. Resolves { duration, autoRemove } (duration 0 = no timer) or
+// null if cancelled. Enter = Add, Escape = Cancel.
+function avttShowConditionTimerPrompt({ name, rounds } = {}) {
+  avttEnsurePromptStyles();
+  document.getElementById("avtt-prompt-overlay")?.remove();
+
+  const overlay = document.createElement("div");
+  overlay.id = "avtt-prompt-overlay";
+  const modal = document.createElement("div");
+  modal.className = "avtt-prompt-modal";
+
+  const title = document.createElement("div");
+  title.className = "avtt-prompt-title";
+  title.textContent = `Add ${name || "Condition"}`;
+
+  const fields = document.createElement("div");
+  fields.className = "avtt-prompt-fields";
+  const field = document.createElement("div");
+  field.className = "avtt-prompt-field";
+  const label = document.createElement("label");
+  label.className = "avtt-prompt-field-label";
+  label.textContent = "Duration (rounds)";
+  const input = document.createElement("input");
+  input.className = "avtt-prompt-input";
+  input.type = "number";
+  input.min = "0";
+  input.step = "1";
+  input.placeholder = "No timer";
+  input.value = parseInt(rounds, 10) > 0 ? String(parseInt(rounds, 10)) : "";
+  field.append(label, input);
+  fields.append(field);
+
+  const error = document.createElement("div");
+  error.className = "avtt-prompt-error";
+
+  const buttons = document.createElement("div");
+  buttons.className = "avtt-prompt-buttons";
+  const button = (text, cls) => {
+    const b = document.createElement("button");
+    b.type = "button";
+    b.className = `avtt-prompt-button ${cls}`;
+    b.textContent = text;
+    return b;
+  };
+  const cancelButton = button("Cancel", "avtt-prompt-button-cancel");
+  const addButton = button("Add", "avtt-prompt-button-ok");
+  const timedButton = button("Add (Remove with Timer)", "avtt-prompt-button-ok");
+  buttons.append(cancelButton, addButton, timedButton);
+
+  modal.append(title, fields, error, buttons);
+  overlay.append(modal);
+  document.body.append(overlay);
+  requestAnimationFrame(() => {
+    input.focus();
+    input.select();
+  });
+
+  return new Promise(resolve => {
+    const finish = value => {
+      document.removeEventListener("keydown", onKey, true);
+      overlay.remove();
+      resolve(value);
+    };
+    const roundsValue = () => {
+      const raw = input.value.trim();
+      if (raw === "") return 0;
+      const n = Number(raw);
+      return Number.isInteger(n) && n >= 0 ? n : null;
+    };
+    const submit = autoRemove => {
+      const duration = roundsValue();
+      if (duration === null) {
+        error.textContent = "Duration must be a whole number of rounds.";
+        input.focus();
+        return;
+      }
+      if (autoRemove && !duration) {
+        error.textContent = "Enter the rounds for the timer to remove it.";
+        input.focus();
+        return;
+      }
+      finish({ duration, autoRemove });
+    };
+    const onKey = event => {
+      if (event.key === "Enter") {
+        event.preventDefault();
+        event.stopPropagation();
+        submit(false);
+      } else if (event.key === "Escape") {
+        event.preventDefault();
+        event.stopPropagation();
+        finish(null);
+      }
+    };
+    input.addEventListener("input", () => (error.textContent = ""));
+    cancelButton.addEventListener("click", () => finish(null));
+    addButton.addEventListener("click", () => submit(false));
+    timedButton.addEventListener("click", () => submit(true));
+    overlay.addEventListener("click", event => {
+      if (event.target === overlay) finish(null);
+    });
+    document.addEventListener("keydown", onKey, true);
   });
 }
 
@@ -11250,11 +11576,41 @@ const AVTT_AOE_STYLES = [
     const condition = String(cmd.condition || "Prone");
 
     avttInstallConditionAutoRemove();
-    CURRENTLY_SELECTED_TOKENS.forEach(id => {
-      const token = window.TOKEN_OBJECTS[id];
-      if (!token) return;
-      avttToggleConditionOnToken(token, cmd, mode, condition);
-    });
+    avttAddStatusDescriptions();
+    // The button's Info Text, set before the condition is drawn so its info
+    // box uses it (a marker's goes by its color, which AboveVTT names it).
+    if (cmd.infoText || cmd.infoTag) {
+      if (mode === "customMarker") {
+        avttSetConditionInfo(String(cmd.markerColor || "#ff0000"), { text: cmd.infoText, title: cmd.infoTitle || cmd.markerText || "", tag: cmd.infoTag });
+      } else {
+        avttSetConditionInfo(condition, { text: cmd.infoText, tag: cmd.infoTag });
+      }
+    }
+    const tokens = CURRENTLY_SELECTED_TOKENS.map(id => window.TOKEN_OBJECTS[id]).filter(Boolean);
+
+    // Ask for Duration: when the press would add the condition, a prompt
+    // asks for the rounds, with Add / Add (Remove with Timer). Tokens that
+    // already have it keep it (a press with all of them having it just
+    // removes it, as without the prompt).
+    const adding = tokens.filter(token => !avttTokenHasCondition(token, mode, condition, cmd));
+    if (cmd.promptDuration && adding.length) {
+      void (async () => {
+        const choice = await avttShowConditionTimerPrompt({
+          name: mode === "customMarker" ? String(cmd.markerText || condition) : condition,
+          rounds: cmd.duration
+        });
+        if (!choice) {
+          console.log("toggleCondition: cancelled at the duration prompt");
+          return;
+        }
+        const timed = { ...cmd, duration: choice.duration, removeOnTurnStart: choice.autoRemove };
+        adding.forEach(token => avttToggleConditionOnToken(token, timed, mode, condition));
+        console.log("toggleCondition:", condition, choice.duration ? `(${choice.duration} rounds${choice.autoRemove ? ", auto remove" : ""})` : "(no timer)");
+      })();
+      return;
+    }
+
+    tokens.forEach(token => avttToggleConditionOnToken(token, cmd, mode, condition));
 
     console.log("toggleCondition:", condition, cmd.duration ? `(${cmd.duration} rounds${cmd.removeOnTurnStart ? ", auto remove" : ""})` : "");
     return;
