@@ -10711,17 +10711,30 @@ const AVTT_AOE_STYLES = [
     edit_scene_vision_settings(sceneKey);
 
     setTimeout(() => {
-      const newValue =
-        CURRENT_SCENE_DATA.daylight === "transparent"
-          ? "rgba(255, 255, 255, 1)"
-          : "transparent";
+      // Night is a fully see-through daylight color. AboveVTT saves it as
+      // "rgba(0, 0, 0, 0)" now (older scenes may still say "transparent").
+      const current = String(CURRENT_SCENE_DATA.daylight || "");
+      const alpha = current.match(/rgba\([^)]*,\s*([\d.]+)\s*\)/);
+      const isNight =
+        current === "transparent" || (alpha && Number(alpha[1]) === 0);
+      const newValue = isNight
+        ? "rgba(255, 255, 255, 1)"
+        : "rgba(0, 0, 0, 0)";
 
-      document.querySelector('input[name="daylight"]').value = newValue;
+      // AboveVTT's Save reads the daylight from its color picker, not the
+      // text box, so set the picker.
+      const form = $("#edit_scene_form");
+      const input = form.find('input[name="daylight"]');
+      if (input.length && typeof input.spectrum === "function") {
+        input.spectrum("set", newValue);
+      }
+      input.val(newValue);
       CURRENT_SCENE_DATA.daylight = newValue;
 
-      [...document.querySelectorAll("button")]
-        .find(b => b.innerText === "Save")
-        ?.click();
+      form.find("button")
+        .filter((_, b) => b.innerText.trim() === "Save")
+        .first()
+        .click();
     }, 500);
 
     return;
