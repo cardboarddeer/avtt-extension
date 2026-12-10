@@ -1829,6 +1829,54 @@ async function getCombatState() {
 // The interval is kept on a window key so reloading this script can't
 // start a second one.
 const AVTT_PRESET_SYNC_INTERVAL_KEY = "__avttPresetSyncInterval";
+
+// AboveVTT's journal entries and handouts for the Stream Deck's Open
+// Journal / Handout dropdown: id, title and folder path ("Chapter/Sub"),
+// sorted by path. Stat blocks are left out. Titles only, so it's small.
+function avttJournalNoteList() {
+  const journal = window.JOURNAL;
+  const notes =
+    journal?.notes && typeof journal.notes === "object"
+      ? journal.notes
+      : {};
+  const chapters = Array.isArray(journal?.chapters) ? journal.chapters : [];
+
+  const chapterOf = {};
+  chapters.forEach(chapter => {
+    (Array.isArray(chapter?.notes) ? chapter.notes : []).forEach(id => {
+      chapterOf[id] = chapter;
+    });
+  });
+
+  const folderPath = chapter => {
+    const names = [];
+    const seen = new Set();
+    while (chapter && !seen.has(chapter.id)) {
+      seen.add(chapter.id);
+      names.unshift(String(chapter.title || "").trim() || "Untitled");
+      chapter = chapter.parentID
+        ? chapters.find(c => c.id === chapter.parentID)
+        : null;
+    }
+    return names.join("/");
+  };
+
+  return Object.entries(notes)
+    .filter(([, note]) => note && note.statBlock !== true)
+    .map(([id, note]) => {
+      const title =
+        String(note.title || "").replace(/[\r\n]+/g, " ").trim() || "Untitled";
+      const folder = folderPath(chapterOf[id]);
+      return {
+        id: String(id),
+        title,
+        folder,
+        path: folder ? `${folder}/${title}` : title,
+        player: Boolean(note.player)
+      };
+    })
+    .sort((a, b) => a.path.localeCompare(b.path));
+}
 const AVTT_PRESET_RESEND_MS = 60000;
 const avttLastSentPresets = {};
 let avttLastFullPresetSend = 0;
@@ -1879,6 +1927,8 @@ window[AVTT_PRESET_SYNC_INTERVAL_KEY] = window.setInterval(async () => {
         a.path.localeCompare(b.path)
       );
 
+    const journalNotes = avttJournalNoteList();
+
     const resendAll =
       Date.now() - avttLastFullPresetSend >= AVTT_PRESET_RESEND_MS;
 
@@ -1886,7 +1936,8 @@ window[AVTT_PRESET_SYNC_INTERVAL_KEY] = window.setInterval(async () => {
       ["aura-presets", { presets: auraPresets }],
       ["light-presets", { presets: lightPresets }],
       ["animation-presets", { presets: animationPresets }],
-      ["my-tokens", { tokens: myTokens }]
+      ["my-tokens", { tokens: myTokens }],
+      ["journal-notes", { notes: journalNotes }]
     ];
 
     await Promise.all(
