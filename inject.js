@@ -4663,7 +4663,8 @@ const AVTT_BUILT_IN_CONDITIONS = new Set([
 // buttons, through "toggleCondition"; also the timer's Auto Remove below).
 // `cmd.duration` (rounds) starts AboveVTT's own condition timer on a
 // condition it adds: the badge on the condition counts down at the end of
-// the creature's turns in the combat tracker.
+// the creature's turns in the combat tracker, or at the start of them with
+// `cmd.countAt` "start".
 function avttToggleConditionOnToken(token, cmd, mode, condition) {
 
   if (mode === "customMarker") {
@@ -4898,12 +4899,16 @@ function avttToggleConditionOnToken(token, cmd, mode, condition) {
 }
 
 // AboveVTT's condition timer fields for a button's settings: { duration }
-// in rounds, plus our avttAutoRemove flag when Auto Remove is on. Empty
-// with no duration.
+// in rounds, plus our flags: avttAutoRemove when Auto Remove is on, and
+// avttCountAtStart when "Count down at" is Start of turn. Empty with no
+// duration.
 function avttConditionTimerFields(cmd) {
   const duration = parseInt(cmd?.duration, 10);
   if (!(duration > 0)) return {};
-  return cmd.removeOnTurnStart ? { duration, avttAutoRemove: true } : { duration };
+  const fields = { duration };
+  if (cmd.removeOnTurnStart) fields.avttAutoRemove = true;
+  if (cmd.countAt === "start") fields.avttCountAtStart = true;
+  return fields;
 }
 
 // Puts the timer on a condition just added to `token` (and its copy in
@@ -5161,10 +5166,11 @@ function avttTokenHasCondition(token, mode, condition, cmd) {
 }
 
 // The condition buttons' "Ask for Duration" prompt: the rounds (filled in
-// with the button's Duration, if any) and Add / Add (Remove with Timer),
-// or Cancel. Resolves { duration, autoRemove } (duration 0 = no timer) or
+// with the button's Duration, if any), when they count down (starting on
+// the button's setting) and Add / Add (Remove with Timer), or Cancel.
+// Resolves { duration, autoRemove, countAt } (duration 0 = no timer) or
 // null if cancelled. Enter = Add, Escape = Cancel.
-function avttShowConditionTimerPrompt({ name, rounds } = {}) {
+function avttShowConditionTimerPrompt({ name, rounds, countAt } = {}) {
   avttEnsurePromptStyles();
   document.getElementById("avtt-prompt-overlay")?.remove();
 
@@ -5192,7 +5198,17 @@ function avttShowConditionTimerPrompt({ name, rounds } = {}) {
   input.placeholder = "No timer";
   input.value = parseInt(rounds, 10) > 0 ? String(parseInt(rounds, 10)) : "";
   field.append(label, input);
-  fields.append(field);
+  const countField = document.createElement("div");
+  countField.className = "avtt-prompt-field";
+  const countLabel = document.createElement("label");
+  countLabel.className = "avtt-prompt-field-label";
+  countLabel.textContent = "Count down at";
+  const countSelect = document.createElement("select");
+  countSelect.className = "avtt-prompt-input";
+  countSelect.append(new Option("End of turn", "end"), new Option("Start of turn", "start"));
+  countSelect.value = countAt === "start" ? "start" : "end";
+  countField.append(countLabel, countSelect);
+  fields.append(field, countField);
 
   const error = document.createElement("div");
   error.className = "avtt-prompt-error";
@@ -5243,7 +5259,7 @@ function avttShowConditionTimerPrompt({ name, rounds } = {}) {
         input.focus();
         return;
       }
-      finish({ duration, autoRemove });
+      finish({ duration, autoRemove, countAt: countSelect.value });
     };
     const onKey = event => {
       if (event.key === "Enter") {
@@ -5267,19 +5283,74 @@ function avttShowConditionTimerPrompt({ name, rounds } = {}) {
   });
 }
 
+// The token's timers that count down at the start of its turns.
+function avttStartOfTurnTimers(token) {
+  return [
+    ...(token?.options?.conditions || []),
+    ...(token?.options?.custom_conditions || [])
+  ].filter(entry => entry && typeof entry === "object" && entry.avttCountAtStart && !isNaN(parseInt(entry.duration, 10)));
+}
+
+// PREV takes back the start of the turn it leaves, so that creature's
+// start-of-turn timers go back up by 1. AboveVTT has already marked the
+// creature it went back to as current; the one it left is next in order.
+function avttUndoTurnStart() {
+  const rows = [...document.querySelectorAll("#combat_area tr:not([skipTurn])")];
+  const at = rows.findIndex(row => row.getAttribute("data-current") === "1");
+  if (at < 0) return;
+  const row = rows[(at + 1) % rows.length];
+  const token = window.TOKEN_OBJECTS?.[row.getAttribute("data-target")];
+  const timers = avttStartOfTurnTimers(token);
+  if (!timers.length) return;
+  timers.forEach(entry => (entry.duration = parseInt(entry.duration, 10) + 1));
+  token.place_sync_persist();
+  token.build_conditions(window.jQuery(row), true);
+}
+
+// On NEXT, AboveVTT calls adjust_condition_duration (-1) for the creature
+// whose turn ends, then adjust_reaction_condition for the one whose turn
+// starts (and redraws it after). Start-of-turn timers sit out the first
+// and count down in the second. If an AboveVTT version has no
+// adjust_reaction_condition, every timer counts at the end of the turn.
 function avttInstallConditionAutoRemove() {
   if (window.__avttConditionAutoRemoveWrapped) return;
   const original = window.adjust_condition_duration;
   if (typeof original !== "function") return;
+  const turnStart = window.adjust_reaction_condition;
+  const hasTurnStart = typeof turnStart === "function";
+
   window.adjust_condition_duration = function (token, amt) {
+    const held = hasTurnStart
+      ? avttStartOfTurnTimers(token).map(entry => [entry, entry.duration])
+      : [];
     const changed = original.apply(this, arguments);
     try {
+      held.forEach(([entry, duration]) => (entry.duration = duration));
       if (amt < 0 && token?.options) avttRemoveExpiredConditions(token);
+      if (amt > 0 && hasTurnStart) avttUndoTurnStart();
     } catch (error) {
       console.warn("Auto Remove failed:", error);
     }
     return changed;
   };
+
+  if (hasTurnStart) {
+    window.adjust_reaction_condition = function (token) {
+      const result = turnStart.apply(this, arguments);
+      try {
+        const timers = avttStartOfTurnTimers(token);
+        if (timers.length) {
+          timers.forEach(entry => (entry.duration = parseInt(entry.duration, 10) - 1));
+          avttRemoveExpiredConditions(token);
+        }
+      } catch (error) {
+        console.warn("Start of turn timer failed:", error);
+      }
+      return result;
+    };
+  } else {
+    console.warn("Start of turn timers: AboveVTT's turn start wasn't found, so they count at the end of the turn");
+  }
   window.__avttConditionAutoRemoveWrapped = true;
 }
 
@@ -11661,22 +11732,23 @@ const AVTT_AOE_STYLES = [
       void (async () => {
         const choice = await avttShowConditionTimerPrompt({
           name: mode === "customMarker" ? String(cmd.markerText || condition) : condition,
-          rounds: cmd.duration
+          rounds: cmd.duration,
+          countAt: cmd.countAt
         });
         if (!choice) {
           console.log("toggleCondition: cancelled at the duration prompt");
           return;
         }
-        const timed = { ...cmd, duration: choice.duration, removeOnTurnStart: choice.autoRemove };
+        const timed = { ...cmd, duration: choice.duration, removeOnTurnStart: choice.autoRemove, countAt: choice.countAt };
         adding.forEach(token => avttToggleConditionOnToken(token, timed, mode, condition));
-        console.log("toggleCondition:", condition, choice.duration ? `(${choice.duration} rounds${choice.autoRemove ? ", auto remove" : ""})` : "(no timer)");
+        console.log("toggleCondition:", condition, choice.duration ? `(${choice.duration} rounds, ${choice.countAt} of turn${choice.autoRemove ? ", auto remove" : ""})` : "(no timer)");
       })();
       return;
     }
 
     tokens.forEach(token => avttToggleConditionOnToken(token, cmd, mode, condition));
 
-    console.log("toggleCondition:", condition, cmd.duration ? `(${cmd.duration} rounds${cmd.removeOnTurnStart ? ", auto remove" : ""})` : "");
+    console.log("toggleCondition:", condition, cmd.duration ? `(${cmd.duration} rounds, ${cmd.countAt === "start" ? "start" : "end"} of turn${cmd.removeOnTurnStart ? ", auto remove" : ""})` : "");
     return;
   }
 
