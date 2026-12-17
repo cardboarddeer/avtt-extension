@@ -29,7 +29,8 @@
       "resources": [
         "inject.js",
         "assets/conditons/*.png",
-        "assets/prompt-icons/*.png"
+        "assets/prompt-icons/*.png",
+        "assets/marker-icons/*.png"
       ],
       "matches": [
         "*://*.dndbeyond.com/*"

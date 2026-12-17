@@ -5446,7 +5446,22 @@ function avttPromptMarkerList(tokens, markers) {
   return list;
 }
 
-function avttShowConditionsPrompt(tokens, { rounds, countAt, autoRemove, markers = [] } = {}) {
+// A marker's name without its leading emoji ("❗️prepared action" ->
+// "prepared action"), and its icon: assets/marker-icons/<name>.png with
+// spaces as dashes (the Player Tracker's Custom Conditions Icons, 64 px).
+function avttMarkerName(text) {
+  return String(text || "").replace(/^[^\p{L}\p{N}]+/u, "").trim() || String(text || "");
+}
+
+function avttMarkerIconUrl(text) {
+  const id = document.documentElement.getAttribute("data-avtt-extension-id");
+  const file = avttMarkerName(text).toLowerCase().replace(/\s+/g, "-");
+  return `chrome-extension://${id}/assets/marker-icons/${file}.png`;
+}
+
+// Ask on Screen's checklist: `kind` "conditions" (the conditions and
+// AboveVTT statuses) or "markers" (the Custom Markers).
+function avttShowConditionsPrompt(tokens, { kind = "conditions", rounds, countAt, autoRemove, markers = [] } = {}) {
   avttEnsurePromptStyles();
   document.getElementById("avtt-prompt-overlay")?.remove();
 
@@ -5456,18 +5471,22 @@ function avttShowConditionsPrompt(tokens, { rounds, countAt, autoRemove, markers
   modal.className = "avtt-prompt-modal avtt-prompt-modal-wide";
   const heading = document.createElement("div");
   heading.className = "avtt-prompt-title";
-  heading.textContent = tokens.length > 1 ? `Conditions (${tokens.length} tokens)` : `Conditions: ${tokens[0]?.options?.name || "Token"}`;
+  const what = kind === "markers" ? "Custom Markers" : "Conditions";
+  heading.textContent = tokens.length > 1 ? `${what} (${tokens.length} tokens)` : `${what}: ${tokens[0]?.options?.name || "Token"}`;
 
   const scroller = document.createElement("div");
   scroller.className = "avtt-check-list avtt-cond-groups";
   const rows = [];
   const addGroup = groupName => {
-    const groupHeading = document.createElement("div");
-    groupHeading.className = "avtt-cond-group-title";
-    groupHeading.textContent = groupName;
     const grid = document.createElement("div");
     grid.className = "avtt-cond-grid";
-    scroller.append(groupHeading, grid);
+    if (groupName) {
+      const groupHeading = document.createElement("div");
+      groupHeading.className = "avtt-cond-group-title";
+      groupHeading.textContent = groupName;
+      scroller.append(groupHeading);
+    }
+    scroller.append(grid);
     return grid;
   };
   // One checkbox row: ticked if every token has it, a dash if only some do.
@@ -5491,7 +5510,7 @@ function avttShowConditionsPrompt(tokens, { rounds, countAt, autoRemove, markers
     grid.append(row);
     rows.push({ item, box, startChecked: box.checked, startMixed: box.indeterminate });
   };
-  AVTT_PROMPT_CONDITION_GROUPS.forEach(([groupName, names]) => {
+  (kind === "markers" ? [] : AVTT_PROMPT_CONDITION_GROUPS).forEach(([groupName, names]) => {
     const grid = addGroup(groupName);
     names.forEach(name => {
       const icon = document.createElement("span");
@@ -5505,19 +5524,29 @@ function avttShowConditionsPrompt(tokens, { rounds, countAt, autoRemove, markers
     });
   });
 
-  const markerList = avttPromptMarkerList(tokens, markers);
+  const markerList = kind === "markers" ? avttPromptMarkerList(tokens, markers) : [];
   if (markerList.length) {
-    const grid = addGroup("Custom Markers");
+    const grid = addGroup("");
     markerList.forEach(marker => {
-      // Drawn like AboveVTT's marker: its color with the text's first character.
-      const swatch = document.createElement("span");
-      swatch.className = "avtt-cond-icon avtt-marker-swatch";
-      swatch.style.background = marker.color;
-      swatch.textContent = [...marker.text][0] || "";
-      // The emoji is in the swatch, so the name goes without it.
-      const name = marker.text.replace(/^[^\p{L}\p{N}]+/u, "").trim() || marker.text;
-      addRow(grid, marker, swatch, name, marker.onTokenOnly ? "on token" : "");
+      // Its icon; a marker without one gets a square of its color.
+      const icon = document.createElement("span");
+      icon.className = "avtt-cond-icon";
+      const img = document.createElement("img");
+      img.alt = "";
+      img.addEventListener("error", () => {
+        img.remove();
+        icon.classList.add("avtt-marker-swatch");
+        icon.style.background = marker.color;
+      });
+      img.src = avttMarkerIconUrl(marker.text);
+      icon.append(img);
+      addRow(grid, marker, icon, avttMarkerName(marker.text), marker.onTokenOnly ? "on token" : "");
     });
+  } else if (kind === "markers") {
+    const empty = document.createElement("div");
+    empty.className = "avtt-cond-hint";
+    empty.textContent = "No Custom Marker buttons found on the Stream Deck, and none on the selected tokens.";
+    scroller.append(empty);
   }
 
   const fields = document.createElement("div");
@@ -5551,7 +5580,7 @@ function avttShowConditionsPrompt(tokens, { rounds, countAt, autoRemove, markers
   fields.append(field("Duration for added (rounds)", input), field("Count down at", countSelect), autoRow);
   const fieldsHint = document.createElement("div");
   fieldsHint.className = "avtt-cond-hint";
-  fieldsHint.textContent = markerList.length
+  fieldsHint.textContent = kind === "markers"
     ? "Markers whose button has its own timer use that timer instead."
     : "";
 
@@ -5641,10 +5670,11 @@ function avttShowConditionsPrompt(tokens, { rounds, countAt, autoRemove, markers
 // Ask on Screen: adds the ticked conditions to the selected tokens that
 // don't have them (with the prompt's timer) and takes the unticked ones
 // off the tokens that do. Conditions a token keeps keep their timers.
-async function avttApplyChosenConditions(cmd) {
+async function avttApplyChosenConditions(cmd, kind = "conditions") {
   const tokens = avttSelectedTokensForPrompt();
   if (!tokens) return;
   const choice = await avttShowConditionsPrompt(tokens, {
+    kind,
     rounds: cmd.duration,
     countAt: cmd.countAt,
     autoRemove: cmd.removeOnTurnStart === true,
@@ -9573,6 +9603,10 @@ function avttEnsurePromptStyles() {
       max-height: calc(100vh - 250px);
     }
 
+    .avtt-cond-groups > .avtt-cond-grid:first-child {
+      margin-top: 4px;
+    }
+
     .avtt-cond-group-title {
       margin: 6px 0 1px;
       color: #9aa0a6;
@@ -12515,8 +12549,8 @@ const AVTT_AOE_STYLES = [
 
     avttInstallConditionAutoRemove();
     avttAddStatusDescriptions();
-    if (mode === "promptConditions") {
-      void avttApplyChosenConditions(cmd);
+    if (mode === "promptConditions" || mode === "promptMarkers") {
+      void avttApplyChosenConditions(cmd, mode === "promptMarkers" ? "markers" : "conditions");
       return;
     }
     // The button's Info Text, set before the condition is drawn so its info
