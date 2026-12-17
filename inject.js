@@ -5170,6 +5170,240 @@ function avttTokenHasCondition(token, mode, condition, cmd) {
 // the button's setting) and Add / Add (Remove with Timer), or Cancel.
 // Resolves { duration, autoRemove, countAt } (duration 0 = no timer) or
 // null if cancelled. Enter = Add, Escape = Cancel.
+// A prompt with one button per choice; a click applies it. The tokens'
+// current choice is marked. Keys 1-9 pick a choice, Escape cancels.
+// Resolves the choice's value, or null if cancelled.
+function avttShowChoicePrompt({ title, choices, current } = {}) {
+  avttEnsurePromptStyles();
+  document.getElementById("avtt-prompt-overlay")?.remove();
+
+  const overlay = document.createElement("div");
+  overlay.id = "avtt-prompt-overlay";
+  const modal = document.createElement("div");
+  modal.className = "avtt-prompt-modal";
+  const heading = document.createElement("div");
+  heading.className = "avtt-prompt-title";
+  heading.textContent = title || "Choose";
+  const list = document.createElement("div");
+  list.className = "avtt-choice-list";
+
+  return new Promise(resolve => {
+    const finish = value => {
+      document.removeEventListener("keydown", onKey, true);
+      overlay.remove();
+      resolve(value);
+    };
+    const buttons = (choices || []).map((choice, index) => {
+      const b = document.createElement("button");
+      b.type = "button";
+      b.className = "avtt-choice-button";
+      const isCurrent = current !== undefined && String(choice.value) === String(current);
+      if (isCurrent) b.classList.add("avtt-choice-current");
+      b.innerHTML = `<span class="avtt-choice-key">${index < 9 ? index + 1 : ""}</span><span class="avtt-choice-label"></span>${isCurrent ? '<span class="avtt-choice-now">current</span>' : ""}`;
+      b.querySelector(".avtt-choice-label").textContent = choice.label;
+      b.addEventListener("click", () => finish(choice.value));
+      list.append(b);
+      return b;
+    });
+    const cancel = document.createElement("button");
+    cancel.type = "button";
+    cancel.className = "avtt-prompt-button avtt-prompt-button-cancel avtt-choice-cancel";
+    cancel.textContent = "Cancel";
+    cancel.addEventListener("click", () => finish(null));
+
+    const onKey = event => {
+      if (event.key === "Escape") {
+        event.preventDefault();
+        event.stopPropagation();
+        finish(null);
+        return;
+      }
+      const n = Number(event.key);
+      if (n >= 1 && n <= buttons.length && !event.metaKey && !event.ctrlKey && !event.altKey) {
+        event.preventDefault();
+        event.stopPropagation();
+        finish(choices[n - 1].value);
+      }
+    };
+    overlay.addEventListener("click", event => {
+      if (event.target === overlay) finish(null);
+    });
+    document.addEventListener("keydown", onKey, true);
+
+    modal.append(heading, list, cancel);
+    overlay.append(modal);
+    document.body.append(overlay);
+    requestAnimationFrame(() => (list.querySelector(".avtt-choice-current") || buttons[0])?.focus());
+  });
+}
+
+// What can be cleared from these tokens: each condition (by name) and each
+// marker (by color and text), once, with how many of the tokens have it.
+function avttClearableItems(tokens) {
+  const items = new Map();
+  tokens.forEach(token => {
+    const seen = new Set();
+    const add = (key, item) => {
+      if (seen.has(key)) return;
+      seen.add(key);
+      const existing = items.get(key);
+      if (existing) existing.count += 1;
+      else items.set(key, { ...item, key, count: 1 });
+    };
+    (token.options?.conditions || []).forEach(entry => {
+      const name = String((typeof entry === "string" ? entry : entry?.name) || "");
+      if (name) add(`c:${name.toLowerCase()}`, { kind: "condition", name, duration: entry?.duration });
+    });
+    (token.options?.custom_conditions || []).forEach(entry => {
+      const name = String((typeof entry === "string" ? entry : entry?.name) || "");
+      if (!name) return;
+      if (/^#[0-9a-f]{3,8}$/i.test(name)) {
+        const text = String(entry?.text || "");
+        add(`m:${name.toLowerCase()}|${text}`, { kind: "marker", name, text, duration: entry?.duration });
+      } else {
+        add(`c:${name.toLowerCase()}`, { kind: "condition", name, duration: entry?.duration });
+      }
+    });
+  });
+  return [...items.values()];
+}
+
+// Clear Markers' prompt: a checkbox for each condition and marker on the
+// selected tokens (none ticked), with Select All. Resolves the ticked
+// items, or null if cancelled. Enter = Remove, Escape = Cancel.
+function avttShowClearMarkersPrompt(items, tokenCount) {
+  avttEnsurePromptStyles();
+  document.getElementById("avtt-prompt-overlay")?.remove();
+
+  const overlay = document.createElement("div");
+  overlay.id = "avtt-prompt-overlay";
+  const modal = document.createElement("div");
+  modal.className = "avtt-prompt-modal";
+  const heading = document.createElement("div");
+  heading.className = "avtt-prompt-title";
+  heading.textContent = "Remove Conditions & Markers";
+  const list = document.createElement("div");
+  list.className = "avtt-check-list";
+
+  const all = document.createElement("label");
+  all.className = "avtt-check-row avtt-check-all";
+  const allBox = document.createElement("input");
+  allBox.type = "checkbox";
+  all.append(allBox, document.createTextNode("Select All"));
+
+  const boxes = items.map(item => {
+    const row = document.createElement("label");
+    row.className = "avtt-check-row";
+    const box = document.createElement("input");
+    box.type = "checkbox";
+    const swatch = document.createElement("span");
+    swatch.className = "avtt-check-swatch";
+    if (item.kind === "marker") swatch.style.background = item.name;
+    const label = document.createElement("span");
+    label.className = "avtt-check-label";
+    label.textContent = item.kind === "marker" ? item.text || "Marker" : item.name;
+    const extra = document.createElement("span");
+    extra.className = "avtt-check-extra";
+    const bits = [];
+    if (!isNaN(parseInt(item.duration, 10))) bits.push(`${parseInt(item.duration, 10)} rnd`);
+    if (tokenCount > 1) bits.push(`${item.count} of ${tokenCount}`);
+    extra.textContent = bits.join(" · ");
+    row.append(box, swatch, label, extra);
+    list.append(row);
+    return box;
+  });
+
+  const error = document.createElement("div");
+  error.className = "avtt-prompt-error";
+  const buttons = document.createElement("div");
+  buttons.className = "avtt-prompt-buttons";
+  const cancel = document.createElement("button");
+  cancel.type = "button";
+  cancel.className = "avtt-prompt-button avtt-prompt-button-cancel";
+  cancel.textContent = "Cancel";
+  const remove = document.createElement("button");
+  remove.type = "button";
+  remove.className = "avtt-prompt-button avtt-prompt-button-ok";
+  remove.textContent = "Remove";
+  buttons.append(cancel, remove);
+
+  const update = () => {
+    const ticked = boxes.filter(box => box.checked).length;
+    allBox.checked = ticked === boxes.length;
+    allBox.indeterminate = ticked > 0 && ticked < boxes.length;
+    remove.textContent = ticked ? `Remove (${ticked})` : "Remove";
+    error.textContent = "";
+  };
+  allBox.addEventListener("change", () => {
+    boxes.forEach(box => (box.checked = allBox.checked));
+    update();
+  });
+  boxes.forEach(box => box.addEventListener("change", update));
+
+  modal.append(heading, all, list, error, buttons);
+  overlay.append(modal);
+  document.body.append(overlay);
+  requestAnimationFrame(() => (boxes[0] || cancel).focus());
+
+  return new Promise(resolve => {
+    const finish = value => {
+      document.removeEventListener("keydown", onKey, true);
+      overlay.remove();
+      resolve(value);
+    };
+    const submit = () => {
+      const chosen = items.filter((item, i) => boxes[i].checked);
+      if (!chosen.length) {
+        error.textContent = "Tick what to remove.";
+        return;
+      }
+      finish(chosen);
+    };
+    const onKey = event => {
+      if (event.key === "Enter") {
+        event.preventDefault();
+        event.stopPropagation();
+        submit();
+      } else if (event.key === "Escape") {
+        event.preventDefault();
+        event.stopPropagation();
+        finish(null);
+      }
+    };
+    cancel.addEventListener("click", () => finish(null));
+    remove.addEventListener("click", submit);
+    overlay.addEventListener("click", event => {
+      if (event.target === overlay) finish(null);
+    });
+    document.addEventListener("keydown", onKey, true);
+  });
+}
+
+// Clear Markers with "Choose What to Remove": takes the ticked conditions
+// and markers off every selected token that has them.
+async function avttClearChosenMarkers() {
+  const tokens = avttSelectedTokensForPrompt();
+  if (!tokens) return;
+  const items = avttClearableItems(tokens);
+  if (!items.length) {
+    void avttShowPrompt({ title: "No conditions or markers on the selected token" + (tokens.length > 1 ? "s" : ""), requiresValue: false, autoCloseMs: 1800 });
+    return;
+  }
+  const chosen = await avttShowClearMarkersPrompt(items, tokens.length);
+  if (!chosen) return;
+  tokens.forEach(token => {
+    chosen.forEach(item => {
+      if (item.kind === "marker") {
+        const has = (token.options?.custom_conditions || []).some(entry => String(entry?.name || "").toLowerCase() === item.name.toLowerCase() && String(entry?.text || "") === item.text);
+        if (has) avttToggleConditionOnToken(token, { mode: "customMarker", markerColor: item.name, markerText: item.text }, "customMarker", item.name);
+      } else if (avttTokenHasCondition(token, "condition", item.name, {})) {
+        avttToggleConditionOnToken(token, { mode: "condition", condition: item.name }, "condition", item.name);
+      }
+    });
+  });
+  console.log("clearMarkers: removed", chosen.map(item => item.text || item.name));
+}
+
 function avttShowConditionTimerPrompt({ name, rounds, countAt } = {}) {
   avttEnsurePromptStyles();
   document.getElementById("avtt-prompt-overlay")?.remove();
@@ -5204,7 +5438,7 @@ function avttShowConditionTimerPrompt({ name, rounds, countAt } = {}) {
   countLabel.className = "avtt-prompt-field-label";
   countLabel.textContent = "Count down at";
   const countSelect = document.createElement("select");
-  countSelect.className = "avtt-prompt-input";
+  countSelect.className = "avtt-prompt-select";
   countSelect.append(new Option("End of turn", "end"), new Option("Start of turn", "start"));
   countSelect.value = countAt === "start" ? "start" : "end";
   countField.append(countLabel, countSelect);
@@ -5857,7 +6091,18 @@ function resetSelectedTokenImage() {
 }
 
 
-function setSelectedTokenHealthVisual(visual) {
+async function setSelectedTokenHealthVisual(visual) {
+  if (visual === "prompt") {
+    const tokens = avttSelectedTokensForPrompt();
+    if (!tokens) return false;
+    visual = await avttShowChoicePrompt({
+      title: "Health Visual",
+      choices: AVTT_HEALTH_VISUAL_CHOICES,
+      current: avttSharedValue(tokens, avttTokenHealthVisual)
+    });
+    if (visual === null) return false;
+  }
+
   const settings = AVTT_HEALTH_VISUALS[visual];
 
   if (!settings) {
@@ -5897,7 +6142,64 @@ function setSelectedTokenHealthVisual(visual) {
 }
 
 
-function setSelectedTokenStyle(style) {
+const AVTT_TOKEN_STYLE_CHOICES = [
+  { value: "circle", label: "Circle" },
+  { value: "square", label: "Square" },
+  { value: "virtualMiniCircle", label: "Virtual Mini w/ Round Base" },
+  { value: "virtualMiniSquare", label: "Virtual Mini w/ Square Base" },
+  { value: "noConstraint", label: "No Constraint" },
+  { value: "definitelyNotAToken", label: "Definitely Not a Token" },
+  { value: "labelToken", label: "Map Pin Token" },
+  { value: "inPersonMini", label: "TV Table Mini – Hidden from Players" }
+];
+
+const AVTT_HEALTH_VISUAL_CHOICES = [
+  { value: "aura", label: "Aura" },
+  { value: "auraBloodied50", label: "Aura Bloodied 50" },
+  { value: "conditionBloodied50", label: "Condition Bloodied 50" },
+  { value: "hpMeter", label: "HP Meter" },
+  { value: "bossMeter", label: "Boss Meter" },
+  { value: "none", label: "None" }
+];
+
+// The value all these tokens share, or undefined if they differ.
+function avttSharedValue(tokens, read) {
+  const values = [...new Set(tokens.map(read))];
+  return values.length === 1 ? values[0] : undefined;
+}
+
+// Which health visual a token uses, by AboveVTT's health aura type.
+function avttTokenHealthVisual(token) {
+  const type = token?.options?.healthauratype || "aura";
+  return Object.keys(AVTT_HEALTH_VISUALS).find(key => AVTT_HEALTH_VISUALS[key].healthauratype === type);
+}
+
+// The selected tokens, or null (with a short notice) when none are.
+function avttSelectedTokensForPrompt() {
+  const tokens = [...(CURRENTLY_SELECTED_TOKENS || [])]
+    .map(id => window.TOKEN_OBJECTS?.[id])
+    .filter(Boolean);
+  if (tokens.length) return tokens;
+  avttShowNoSelectionNotice();
+  return null;
+}
+
+function avttShowNoSelectionNotice() {
+  void avttShowPrompt({ title: "Select a token first", requiresValue: false, autoCloseMs: 1800 });
+}
+
+async function setSelectedTokenStyle(style) {
+  if (style === "prompt") {
+    const tokens = avttSelectedTokensForPrompt();
+    if (!tokens) return false;
+    style = await avttShowChoicePrompt({
+      title: "Token Style",
+      choices: AVTT_TOKEN_STYLE_CHOICES,
+      current: avttSharedValue(tokens, token => token.options?.tokenStyleSelect || "circle")
+    });
+    if (style === null) return false;
+  }
+
   const tokenStyle = String(style || "");
 
   if (!AVTT_TOKEN_STYLES.has(tokenStyle)) {
@@ -5933,18 +6235,59 @@ function setSelectedTokenStyle(style) {
 }
 
 
-function setSelectedTokenSize(sizeSquares) {
-  const newSize = Number(sizeSquares);
+const AVTT_TOKEN_SIZES = [
+  { value: 0.5, label: "Tiny" },
+  { value: 1, label: "Small / Medium" },
+  { value: 2, label: "Large" },
+  { value: 3, label: "Huge" },
+  { value: 4, label: "Gargantuan" }
+];
 
-  if (![0.5, 1, 2, 3, 4].includes(newSize)) {
-    console.warn("Invalid token size:", sizeSquares);
-    return false;
-  }
+// A token's size in grid squares (1 = Medium).
+function avttTokenSizeSquares(token) {
+  const squares = parseFloat(token?.options?.gridSquares);
+  if (squares > 0) return squares;
+  const pixels = parseFloat(token?.options?.size);
+  const grid = parseFloat(window.CURRENT_SCENE_DATA?.hpps);
+  return pixels > 0 && grid > 0 ? pixels / grid : 1;
+}
 
+// The next size up (step 1) or down (step -1) from the token's size; its
+// own size at the ends (Tiny, Gargantuan).
+function avttSteppedTokenSize(token, step) {
+  const current = avttTokenSizeSquares(token);
+  const sizes = AVTT_TOKEN_SIZES.map(size => size.value);
+  const next = step > 0
+    ? sizes.find(size => size > current + 0.001)
+    : [...sizes].reverse().find(size => size < current - 0.001);
+  return next ?? current;
+}
+
+// size: squares (0.5-4), or "increase" / "decrease" one size per token,
+// or "prompt" to pick the size on screen.
+async function setSelectedTokenSize(sizeSquares) {
   const tokenIds = [...(CURRENTLY_SELECTED_TOKENS || [])];
 
   if (!tokenIds.length) {
     console.warn("No selected tokens to resize.");
+    if (sizeSquares === "prompt") avttShowNoSelectionNotice();
+    return false;
+  }
+
+  let target = sizeSquares;
+  if (target === "prompt") {
+    const tokens = tokenIds.map(id => TOKEN_OBJECTS?.[id]).filter(Boolean);
+    target = await avttShowChoicePrompt({
+      title: "Token Size",
+      choices: AVTT_TOKEN_SIZES,
+      current: avttSharedValue(tokens, avttTokenSizeSquares)
+    });
+    if (target === null) return false;
+  }
+
+  const step = target === "increase" ? 1 : target === "decrease" ? -1 : 0;
+  if (!step && !AVTT_TOKEN_SIZES.some(size => size.value === Number(target))) {
+    console.warn("Invalid token size:", sizeSquares);
     return false;
   }
 
@@ -5952,6 +6295,7 @@ function setSelectedTokenSize(sizeSquares) {
     const token = TOKEN_OBJECTS?.[tokenId];
     if (!token) continue;
 
+    const newSize = step ? avttSteppedTokenSize(token, step) : Number(target);
     token.options.gridSquares = newSize;
     token.options.tokenSize = newSize;
     token.options.imageSize = 1;
@@ -8844,6 +9188,102 @@ function avttEnsurePromptStyles() {
     .avtt-roll-mode-cancel {
       width: 100%;
       margin-top: 10px;
+    }
+
+    .avtt-choice-list,
+    .avtt-check-list {
+      display: grid;
+      gap: 6px;
+      margin-top: 16px;
+      max-height: min(60vh, 460px);
+      overflow-y: auto;
+    }
+
+    .avtt-choice-button {
+      display: flex;
+      align-items: center;
+      gap: 10px;
+      width: 100%;
+      padding: 10px 12px;
+      border: 1px solid #3a3f46;
+      border-radius: 7px;
+      background: #2a2d31;
+      color: #f4f4f4;
+      font: inherit;
+      font-size: 15px;
+      text-align: left;
+      cursor: pointer;
+    }
+
+    .avtt-choice-button:hover,
+    .avtt-choice-button:focus {
+      outline: none;
+      border-color: #58a6ff;
+      background: #30353b;
+    }
+
+    .avtt-choice-current {
+      border-color: #2f81f7;
+    }
+
+    .avtt-choice-key {
+      min-width: 14px;
+      color: #7e848b;
+      font-size: 12px;
+    }
+
+    .avtt-choice-label {
+      flex: 1;
+    }
+
+    .avtt-choice-now {
+      color: #58a6ff;
+      font-size: 12px;
+    }
+
+    .avtt-choice-cancel {
+      width: 100%;
+      margin-top: 12px;
+    }
+
+    .avtt-check-row {
+      display: flex;
+      align-items: center;
+      gap: 10px;
+      padding: 8px 10px;
+      border-radius: 7px;
+      background: #2a2d31;
+      cursor: pointer;
+      font-size: 15px;
+    }
+
+    .avtt-check-all {
+      margin-top: 16px;
+      background: transparent;
+      color: #d7d7d7;
+      font-size: 14px;
+    }
+
+    .avtt-check-row input {
+      width: 16px;
+      height: 16px;
+      margin: 0;
+    }
+
+    .avtt-check-swatch {
+      width: 12px;
+      height: 12px;
+      border-radius: 3px;
+      flex: none;
+    }
+
+    .avtt-check-label {
+      flex: 1;
+    }
+
+    .avtt-check-extra {
+      color: #9aa0a6;
+      font-size: 12px;
     }
   `;
 
@@ -11779,6 +12219,11 @@ const AVTT_AOE_STYLES = [
   }
 
   if (cmd.command === "clearMarkers") {
+    if (cmd.prompt) {
+      void avttClearChosenMarkers();
+      return;
+    }
+
     CURRENTLY_SELECTED_TOKENS.forEach(id => {
       const token = window.TOKEN_OBJECTS[id];
       if (!token) return;
