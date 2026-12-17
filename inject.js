@@ -5404,6 +5404,194 @@ async function avttClearChosenMarkers() {
   console.log("clearMarkers: removed", chosen.map(item => item.text || item.name));
 }
 
+// The condition buttons' "Ask on Screen" mode: the official conditions
+// and AboveVTT's statuses as checkboxes in two groups, ticked for what the
+// selected tokens have (a dash and "2 of 3" when only some have it), with
+// the timer for the ones added. Resolves { changes, duration, autoRemove,
+// countAt } — changes: [{ name, on }] for each box that was changed — or
+// null if cancelled. Enter = Apply, Escape = Cancel.
+const AVTT_PROMPT_CONDITION_GROUPS = [
+  ["Conditions", ["Blinded", "Charmed", "Deafened", "Exhaustion", "Frightened", "Grappled", "Incapacitated", "Invisible", "Paralyzed", "Petrified", "Poisoned", "Prone", "Restrained", "Stunned", "Unconscious"]],
+  ["AboveVTT Statuses", ["Concentration(Reminder)", "Reaction Used", "Flying", "Burning", "Rage", "Blessed", "Baned", "Bloodied", "Advantage", "Disadvantage", "Bardic Inspiration", "Hasted"]]
+];
+
+function avttShowConditionsPrompt(tokens, { rounds, countAt, autoRemove } = {}) {
+  avttEnsurePromptStyles();
+  document.getElementById("avtt-prompt-overlay")?.remove();
+
+  const overlay = document.createElement("div");
+  overlay.id = "avtt-prompt-overlay";
+  const modal = document.createElement("div");
+  modal.className = "avtt-prompt-modal avtt-prompt-modal-wide";
+  const heading = document.createElement("div");
+  heading.className = "avtt-prompt-title";
+  heading.textContent = tokens.length > 1 ? `Conditions (${tokens.length} tokens)` : `Conditions: ${tokens[0]?.options?.name || "Token"}`;
+
+  const scroller = document.createElement("div");
+  scroller.className = "avtt-check-list avtt-cond-groups";
+  const rows = [];
+  AVTT_PROMPT_CONDITION_GROUPS.forEach(([groupName, names]) => {
+    const groupHeading = document.createElement("div");
+    groupHeading.className = "avtt-cond-group-title";
+    groupHeading.textContent = groupName;
+    const grid = document.createElement("div");
+    grid.className = "avtt-cond-grid";
+    names.forEach(name => {
+      const count = tokens.filter(token => avttTokenHasCondition(token, "condition", name, {})).length;
+      const row = document.createElement("label");
+      row.className = "avtt-check-row";
+      const box = document.createElement("input");
+      box.type = "checkbox";
+      box.checked = count === tokens.length;
+      box.indeterminate = count > 0 && count < tokens.length;
+      const label = document.createElement("span");
+      label.className = "avtt-check-label";
+      label.textContent = name;
+      const extra = document.createElement("span");
+      extra.className = "avtt-check-extra";
+      if (box.indeterminate) extra.textContent = `${count} of ${tokens.length}`;
+      row.append(box, label, extra);
+      grid.append(row);
+      rows.push({ name, box, startChecked: box.checked, startMixed: box.indeterminate });
+    });
+    scroller.append(groupHeading, grid);
+  });
+
+  const fields = document.createElement("div");
+  fields.className = "avtt-prompt-fields avtt-cond-fields";
+  const field = (text, control) => {
+    const wrap = document.createElement("div");
+    wrap.className = "avtt-prompt-field";
+    const label = document.createElement("label");
+    label.className = "avtt-prompt-field-label";
+    label.textContent = text;
+    wrap.append(label, control);
+    return wrap;
+  };
+  const input = document.createElement("input");
+  input.className = "avtt-prompt-input";
+  input.type = "number";
+  input.min = "0";
+  input.step = "1";
+  input.placeholder = "No timer";
+  input.value = parseInt(rounds, 10) > 0 ? String(parseInt(rounds, 10)) : "";
+  const countSelect = document.createElement("select");
+  countSelect.className = "avtt-prompt-select";
+  countSelect.append(new Option("End of turn", "end"), new Option("Start of turn", "start"));
+  countSelect.value = countAt === "start" ? "start" : "end";
+  const autoRow = document.createElement("label");
+  autoRow.className = "avtt-check-row avtt-cond-auto";
+  const autoBox = document.createElement("input");
+  autoBox.type = "checkbox";
+  autoBox.checked = autoRemove === true;
+  autoRow.append(autoBox, document.createTextNode("Remove when the timer runs out"));
+  fields.append(field("Duration for added (rounds)", input), field("Count down at", countSelect), autoRow);
+
+  const error = document.createElement("div");
+  error.className = "avtt-prompt-error";
+  const buttons = document.createElement("div");
+  buttons.className = "avtt-prompt-buttons";
+  const cancel = document.createElement("button");
+  cancel.type = "button";
+  cancel.className = "avtt-prompt-button avtt-prompt-button-cancel";
+  cancel.textContent = "Cancel";
+  const apply = document.createElement("button");
+  apply.type = "button";
+  apply.className = "avtt-prompt-button avtt-prompt-button-ok";
+  apply.textContent = "Apply";
+  buttons.append(cancel, apply);
+
+  // A box counts as changed once it's left its starting state; a mixed
+  // box that's untouched leaves each token as it is.
+  const changes = () => rows
+    .filter(r => r.startMixed ? !r.box.indeterminate : r.box.checked !== r.startChecked)
+    .map(r => ({ name: r.name, on: r.box.checked }));
+  const update = () => {
+    const changed = changes();
+    const adds = changed.filter(c => c.on).length;
+    const removes = changed.length - adds;
+    const bits = [];
+    if (adds) bits.push(`+${adds}`);
+    if (removes) bits.push(`−${removes}`);
+    apply.textContent = bits.length ? `Apply (${bits.join(" ")})` : "Apply";
+    error.textContent = "";
+  };
+  rows.forEach(r => r.box.addEventListener("change", update));
+
+  modal.append(heading, scroller, fields, error, buttons);
+  overlay.append(modal);
+  document.body.append(overlay);
+  requestAnimationFrame(() => rows[0]?.box.focus());
+
+  return new Promise(resolve => {
+    const finish = value => {
+      document.removeEventListener("keydown", onKey, true);
+      overlay.remove();
+      resolve(value);
+    };
+    const submit = () => {
+      const raw = input.value.trim();
+      const duration = raw === "" ? 0 : Number(raw);
+      if (!Number.isInteger(duration) || duration < 0) {
+        error.textContent = "Duration must be a whole number of rounds.";
+        input.focus();
+        return;
+      }
+      if (autoBox.checked && !duration) {
+        error.textContent = "Enter the rounds for the timer to remove it.";
+        input.focus();
+        return;
+      }
+      const changed = changes();
+      if (!changed.length) {
+        error.textContent = "Tick or untick a condition first.";
+        return;
+      }
+      finish({ changes: changed, duration, autoRemove: autoBox.checked, countAt: countSelect.value });
+    };
+    const onKey = event => {
+      if (event.key === "Enter") {
+        event.preventDefault();
+        event.stopPropagation();
+        submit();
+      } else if (event.key === "Escape") {
+        event.preventDefault();
+        event.stopPropagation();
+        finish(null);
+      }
+    };
+    input.addEventListener("input", () => (error.textContent = ""));
+    cancel.addEventListener("click", () => finish(null));
+    apply.addEventListener("click", submit);
+    overlay.addEventListener("click", event => {
+      if (event.target === overlay) finish(null);
+    });
+    document.addEventListener("keydown", onKey, true);
+  });
+}
+
+// Ask on Screen: adds the ticked conditions to the selected tokens that
+// don't have them (with the prompt's timer) and takes the unticked ones
+// off the tokens that do. Conditions a token keeps keep their timers.
+async function avttApplyChosenConditions(cmd) {
+  const tokens = avttSelectedTokensForPrompt();
+  if (!tokens) return;
+  const choice = await avttShowConditionsPrompt(tokens, {
+    rounds: cmd.duration,
+    countAt: cmd.countAt,
+    autoRemove: cmd.removeOnTurnStart === true
+  });
+  if (!choice) return;
+  const timed = { duration: choice.duration || undefined, removeOnTurnStart: choice.autoRemove, countAt: choice.countAt };
+  tokens.forEach(token => {
+    choice.changes.forEach(({ name, on }) => {
+      if (on === avttTokenHasCondition(token, "condition", name, {})) return;
+      avttToggleConditionOnToken(token, { mode: "condition", condition: name, ...(on ? timed : {}) }, "condition", name);
+    });
+  });
+  console.log("toggleCondition (Ask on Screen):", choice.changes.map(c => `${c.on ? "+" : "-"}${c.name}`).join(", "), choice.duration ? `(${choice.duration} rounds, ${choice.countAt} of turn${choice.autoRemove ? ", auto remove" : ""})` : "");
+}
+
 function avttShowConditionTimerPrompt({ name, rounds, countAt } = {}) {
   avttEnsurePromptStyles();
   document.getElementById("avtt-prompt-overlay")?.remove();
@@ -9287,6 +9475,51 @@ function avttEnsurePromptStyles() {
       color: #9aa0a6;
       font-size: 12px;
     }
+
+    .avtt-prompt-modal-wide {
+      width: min(560px, 100%);
+    }
+
+    .avtt-cond-groups {
+      gap: 4px;
+      max-height: min(62vh, 560px);
+    }
+
+    .avtt-cond-group-title {
+      margin: 8px 0 2px;
+      color: #9aa0a6;
+      font-size: 12px;
+      text-transform: uppercase;
+      letter-spacing: 0.05em;
+    }
+
+    .avtt-cond-grid {
+      display: grid;
+      grid-template-columns: 1fr 1fr;
+      gap: 4px;
+    }
+
+    .avtt-cond-grid .avtt-check-row {
+      padding: 6px 8px;
+      font-size: 14px;
+    }
+
+    .avtt-cond-fields {
+      display: grid;
+      grid-template-columns: 1fr 1fr;
+      gap: 10px 12px;
+      margin-top: 14px;
+    }
+
+    .avtt-cond-fields .avtt-cond-auto {
+      grid-column: 1 / -1;
+    }
+
+    .avtt-cond-auto {
+      background: transparent;
+      padding: 4px 0;
+      font-size: 14px;
+    }
   `;
 
   (
@@ -12154,6 +12387,10 @@ const AVTT_AOE_STYLES = [
 
     avttInstallConditionAutoRemove();
     avttAddStatusDescriptions();
+    if (mode === "promptConditions") {
+      void avttApplyChosenConditions(cmd);
+      return;
+    }
     // The button's Info Text, set before the condition is drawn so its info
     // box uses it (a marker's goes by its color, which AboveVTT names it).
     if (cmd.infoText || cmd.infoTag) {
