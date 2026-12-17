@@ -5425,7 +5425,28 @@ function avttConditionIconUrl(name) {
   return `chrome-extension://${id}/assets/prompt-icons/${file}.png`;
 }
 
-function avttShowConditionsPrompt(tokens, { rounds, countAt, autoRemove } = {}) {
+// The Custom Markers section: the markers on all the Stream Deck's Custom
+// Marker buttons (sent by the plugin, each in its own shade), plus any on
+// the selected tokens that no button has, so they can be unticked too.
+function avttPromptMarkerList(tokens, markers) {
+  const list = [];
+  const seen = new Set();
+  const add = (marker, onTokenOnly) => {
+    const color = String(marker?.color || "").toLowerCase();
+    const text = String(marker?.text || "");
+    const key = `${color}|${text}`;
+    if (!/^#[0-9a-f]{3,8}$/.test(color) || seen.has(key)) return;
+    seen.add(key);
+    list.push({ ...marker, kind: "marker", color, text, onTokenOnly });
+  };
+  (Array.isArray(markers) ? markers : []).forEach(marker => add(marker, false));
+  avttClearableItems(tokens)
+    .filter(item => item.kind === "marker")
+    .forEach(item => add({ color: item.name, text: item.text }, true));
+  return list;
+}
+
+function avttShowConditionsPrompt(tokens, { rounds, countAt, autoRemove, markers = [] } = {}) {
   avttEnsurePromptStyles();
   document.getElementById("avtt-prompt-overlay")?.remove();
 
@@ -5440,20 +5461,39 @@ function avttShowConditionsPrompt(tokens, { rounds, countAt, autoRemove } = {}) 
   const scroller = document.createElement("div");
   scroller.className = "avtt-check-list avtt-cond-groups";
   const rows = [];
-  AVTT_PROMPT_CONDITION_GROUPS.forEach(([groupName, names]) => {
+  const addGroup = groupName => {
     const groupHeading = document.createElement("div");
     groupHeading.className = "avtt-cond-group-title";
     groupHeading.textContent = groupName;
     const grid = document.createElement("div");
     grid.className = "avtt-cond-grid";
+    scroller.append(groupHeading, grid);
+    return grid;
+  };
+  // One checkbox row: ticked if every token has it, a dash if only some do.
+  const addRow = (grid, item, icon, text, note) => {
+    const count = tokens.filter(token => item.kind === "marker"
+      ? avttTokenHasCondition(token, "customMarker", item.text, { markerColor: item.color, markerText: item.text })
+      : avttTokenHasCondition(token, "condition", item.name, {})).length;
+    const row = document.createElement("label");
+    row.className = "avtt-check-row";
+    const box = document.createElement("input");
+    box.type = "checkbox";
+    box.checked = count === tokens.length;
+    box.indeterminate = count > 0 && count < tokens.length;
+    const label = document.createElement("span");
+    label.className = "avtt-check-label";
+    label.textContent = text;
+    const extra = document.createElement("span");
+    extra.className = "avtt-check-extra";
+    extra.textContent = box.indeterminate ? `${count} of ${tokens.length}` : note || "";
+    row.append(box, icon, label, extra);
+    grid.append(row);
+    rows.push({ item, box, startChecked: box.checked, startMixed: box.indeterminate });
+  };
+  AVTT_PROMPT_CONDITION_GROUPS.forEach(([groupName, names]) => {
+    const grid = addGroup(groupName);
     names.forEach(name => {
-      const count = tokens.filter(token => avttTokenHasCondition(token, "condition", name, {})).length;
-      const row = document.createElement("label");
-      row.className = "avtt-check-row";
-      const box = document.createElement("input");
-      box.type = "checkbox";
-      box.checked = count === tokens.length;
-      box.indeterminate = count > 0 && count < tokens.length;
       const icon = document.createElement("span");
       icon.className = "avtt-cond-icon";
       const img = document.createElement("img");
@@ -5461,18 +5501,24 @@ function avttShowConditionsPrompt(tokens, { rounds, countAt, autoRemove } = {}) 
       img.addEventListener("error", () => (icon.style.visibility = "hidden"));
       img.src = avttConditionIconUrl(name);
       icon.append(img);
-      const label = document.createElement("span");
-      label.className = "avtt-check-label";
-      label.textContent = name;
-      const extra = document.createElement("span");
-      extra.className = "avtt-check-extra";
-      if (box.indeterminate) extra.textContent = `${count} of ${tokens.length}`;
-      row.append(box, icon, label, extra);
-      grid.append(row);
-      rows.push({ name, box, startChecked: box.checked, startMixed: box.indeterminate });
+      addRow(grid, { kind: "condition", name }, icon, name);
     });
-    scroller.append(groupHeading, grid);
   });
+
+  const markerList = avttPromptMarkerList(tokens, markers);
+  if (markerList.length) {
+    const grid = addGroup("Custom Markers");
+    markerList.forEach(marker => {
+      // Drawn like AboveVTT's marker: its color with the text's first character.
+      const swatch = document.createElement("span");
+      swatch.className = "avtt-cond-icon avtt-marker-swatch";
+      swatch.style.background = marker.color;
+      swatch.textContent = [...marker.text][0] || "";
+      // The emoji is in the swatch, so the name goes without it.
+      const name = marker.text.replace(/^[^\p{L}\p{N}]+/u, "").trim() || marker.text;
+      addRow(grid, marker, swatch, name, marker.onTokenOnly ? "on token" : "");
+    });
+  }
 
   const fields = document.createElement("div");
   fields.className = "avtt-prompt-fields avtt-cond-fields";
@@ -5503,6 +5549,11 @@ function avttShowConditionsPrompt(tokens, { rounds, countAt, autoRemove } = {}) 
   autoBox.checked = autoRemove === true;
   autoRow.append(autoBox, document.createTextNode("Remove when the timer runs out"));
   fields.append(field("Duration for added (rounds)", input), field("Count down at", countSelect), autoRow);
+  const fieldsHint = document.createElement("div");
+  fieldsHint.className = "avtt-cond-hint";
+  fieldsHint.textContent = markerList.length
+    ? "Markers whose button has its own timer use that timer instead."
+    : "";
 
   const error = document.createElement("div");
   error.className = "avtt-prompt-error";
@@ -5522,7 +5573,7 @@ function avttShowConditionsPrompt(tokens, { rounds, countAt, autoRemove } = {}) 
   // box that's untouched leaves each token as it is.
   const changes = () => rows
     .filter(r => r.startMixed ? !r.box.indeterminate : r.box.checked !== r.startChecked)
-    .map(r => ({ name: r.name, on: r.box.checked }));
+    .map(r => ({ ...r.item, on: r.box.checked }));
   const update = () => {
     const changed = changes();
     const adds = changed.filter(c => c.on).length;
@@ -5535,7 +5586,7 @@ function avttShowConditionsPrompt(tokens, { rounds, countAt, autoRemove } = {}) 
   };
   rows.forEach(r => r.box.addEventListener("change", update));
 
-  modal.append(heading, scroller, fields, error, buttons);
+  modal.append(heading, scroller, fields, fieldsHint, error, buttons);
   overlay.append(modal);
   document.body.append(overlay);
   requestAnimationFrame(() => rows[0]?.box.focus());
@@ -5596,17 +5647,36 @@ async function avttApplyChosenConditions(cmd) {
   const choice = await avttShowConditionsPrompt(tokens, {
     rounds: cmd.duration,
     countAt: cmd.countAt,
-    autoRemove: cmd.removeOnTurnStart === true
+    autoRemove: cmd.removeOnTurnStart === true,
+    markers: cmd.markers
   });
   if (!choice) return;
   const timed = { duration: choice.duration || undefined, removeOnTurnStart: choice.autoRemove, countAt: choice.countAt };
-  tokens.forEach(token => {
-    choice.changes.forEach(({ name, on }) => {
-      if (on === avttTokenHasCondition(token, "condition", name, {})) return;
-      avttToggleConditionOnToken(token, { mode: "condition", condition: name, ...(on ? timed : {}) }, "condition", name);
+  choice.changes.forEach(item => {
+    if (item.kind === "marker") {
+      const marker = { mode: "customMarker", markerColor: item.color, markerText: item.text };
+      const has = token => avttTokenHasCondition(token, "customMarker", item.text, marker);
+      if (item.on) {
+        // The marker's button text for its info box, as a press would set.
+        if (item.infoText || item.infoTag) {
+          avttSetConditionInfo(item.color, { text: item.infoText, title: item.label || item.text, tag: item.infoTag });
+        }
+        // A marker whose button has a timer keeps it; others use the prompt's.
+        const timer = item.duration > 0
+          ? { duration: item.duration, removeOnTurnStart: item.removeOnTurnStart === true, countAt: item.countAt === "start" ? "start" : "end" }
+          : timed;
+        tokens.filter(token => !has(token)).forEach(token => avttToggleConditionOnToken(token, { ...marker, ...timer }, "customMarker", item.text));
+      } else {
+        tokens.filter(has).forEach(token => avttToggleConditionOnToken(token, marker, "customMarker", item.text));
+      }
+      return;
+    }
+    tokens.forEach(token => {
+      if (item.on === avttTokenHasCondition(token, "condition", item.name, {})) return;
+      avttToggleConditionOnToken(token, { mode: "condition", condition: item.name, ...(item.on ? timed : {}) }, "condition", item.name);
     });
   });
-  console.log("toggleCondition (Ask on Screen):", choice.changes.map(c => `${c.on ? "+" : "-"}${c.name}`).join(", "), choice.duration ? `(${choice.duration} rounds, ${choice.countAt} of turn${choice.autoRemove ? ", auto remove" : ""})` : "");
+  console.log("toggleCondition (Ask on Screen):", choice.changes.map(c => `${c.on ? "+" : "-"}${c.kind === "marker" ? c.text : c.name}`).join(", "), choice.duration ? `(${choice.duration} rounds, ${choice.countAt} of turn${choice.autoRemove ? ", auto remove" : ""})` : "");
 }
 
 function avttShowConditionTimerPrompt({ name, rounds, countAt } = {}) {
@@ -9494,16 +9564,17 @@ function avttEnsurePromptStyles() {
     }
 
     .avtt-prompt-modal-wide {
-      width: min(900px, 100%);
+      width: min(1180px, 100%);
+      padding: 18px 22px;
     }
 
     .avtt-cond-groups {
-      gap: 4px;
-      max-height: calc(100vh - 300px);
+      gap: 3px;
+      max-height: calc(100vh - 250px);
     }
 
     .avtt-cond-group-title {
-      margin: 8px 0 2px;
+      margin: 6px 0 1px;
       color: #9aa0a6;
       font-size: 14px;
       text-transform: uppercase;
@@ -9512,12 +9583,12 @@ function avttEnsurePromptStyles() {
 
     .avtt-cond-grid {
       display: grid;
-      grid-template-columns: repeat(3, minmax(0, 1fr));
-      gap: 4px;
+      grid-template-columns: repeat(4, minmax(0, 1fr));
+      gap: 3px 4px;
     }
 
     .avtt-cond-grid .avtt-check-row {
-      padding: 7px 9px;
+      padding: 4px 9px;
       font-size: 16px;
     }
 
@@ -9545,13 +9616,31 @@ function avttEnsurePromptStyles() {
 
     .avtt-cond-fields {
       display: grid;
-      grid-template-columns: 1fr 1fr;
-      gap: 10px 12px;
+      grid-template-columns: 1fr 1fr auto;
+      align-items: end;
+      gap: 10px 16px;
       margin-top: 14px;
     }
 
     .avtt-cond-fields .avtt-cond-auto {
-      grid-column: 1 / -1;
+      padding-bottom: 10px;
+    }
+
+    .avtt-cond-hint {
+      margin-top: 6px;
+      color: #9aa0a6;
+      font-size: 13px;
+    }
+
+    .avtt-marker-swatch {
+      align-items: center;
+      justify-content: center;
+      box-sizing: border-box;
+      border: 1px solid rgba(255, 255, 255, 0.35);
+      border-radius: 5px;
+      font-size: 15px;
+      line-height: 1;
+      overflow: hidden;
     }
 
     .avtt-cond-auto {
