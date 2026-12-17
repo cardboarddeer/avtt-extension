@@ -5938,7 +5938,8 @@ const AVTT_TOKEN_STYLES = new Set([
   "noConstraint",
   "definitelyNotAToken",
   "labelToken",
-  "inPersonMini"
+  "inPersonMini",
+  "roof"
 ]);
 
 const AVTT_HEALTH_VISUALS = {
@@ -6150,7 +6151,8 @@ const AVTT_TOKEN_STYLE_CHOICES = [
   { value: "noConstraint", label: "No Constraint" },
   { value: "definitelyNotAToken", label: "Definitely Not a Token" },
   { value: "labelToken", label: "Map Pin Token" },
-  { value: "inPersonMini", label: "TV Table Mini – Hidden from Players" }
+  { value: "inPersonMini", label: "TV Table Mini – Hidden from Players" },
+  { value: "roof", label: "Roof" }
 ];
 
 const AVTT_HEALTH_VISUAL_CHOICES = [
