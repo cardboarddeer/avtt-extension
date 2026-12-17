@@ -5575,7 +5575,8 @@ function avttShowConditionsPrompt(tokens, { kind = "conditions", rounds, countAt
   autoRow.className = "avtt-check-row avtt-cond-auto";
   const autoBox = document.createElement("input");
   autoBox.type = "checkbox";
-  autoBox.checked = autoRemove === true;
+  // On by default; with no Duration there's no timer, so it does nothing.
+  autoBox.checked = true;
   autoRow.append(autoBox, document.createTextNode("Remove when the timer runs out"));
   fields.append(field("Duration for added (rounds)", input), field("Count down at", countSelect), autoRow);
   const fieldsHint = document.createElement("div");
@@ -5634,17 +5635,12 @@ function avttShowConditionsPrompt(tokens, { kind = "conditions", rounds, countAt
         input.focus();
         return;
       }
-      if (autoBox.checked && !duration) {
-        error.textContent = "Enter the rounds for the timer to remove it.";
-        input.focus();
-        return;
-      }
       const changed = changes();
       if (!changed.length) {
         error.textContent = "Tick or untick a condition first.";
         return;
       }
-      finish({ changes: changed, duration, autoRemove: autoBox.checked, countAt: countSelect.value });
+      finish({ changes: changed, duration, autoRemove: autoBox.checked && duration > 0, countAt: countSelect.value });
     };
     const onKey = event => {
       if (event.key === "Enter") {
