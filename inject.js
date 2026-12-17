@@ -9494,12 +9494,12 @@ function avttEnsurePromptStyles() {
     }
 
     .avtt-prompt-modal-wide {
-      width: min(620px, 100%);
+      width: min(900px, 100%);
     }
 
     .avtt-cond-groups {
       gap: 4px;
-      max-height: min(62vh, 560px);
+      max-height: calc(100vh - 300px);
     }
 
     .avtt-cond-group-title {
@@ -9512,7 +9512,7 @@ function avttEnsurePromptStyles() {
 
     .avtt-cond-grid {
       display: grid;
-      grid-template-columns: minmax(0, 1fr) minmax(0, 1fr);
+      grid-template-columns: repeat(3, minmax(0, 1fr));
       gap: 4px;
     }
 
