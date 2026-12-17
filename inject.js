@@ -5415,6 +5415,21 @@ const AVTT_PROMPT_CONDITION_GROUPS = [
   ["AboveVTT Statuses", ["Concentration(Reminder)", "Reaction Used", "Flying", "Burning", "Rage", "Blessed", "Baned", "Bloodied", "Advantage", "Disadvantage", "Bardic Inspiration", "Hasted"]]
 ];
 
+// A condition's icon, as AboveVTT draws it on tokens: D&D Beyond's for the
+// official conditions (from the folder of one already on the page, if any)
+// and AboveVTT's own images for its statuses.
+function avttConditionIconUrl(name) {
+  if (AVTT_PROMPT_CONDITION_GROUPS[0][1].includes(name)) {
+    const file = name === "Exhaustion" ? "exhaustion" : name.toLowerCase();
+    const onPage = document.querySelector("img.condition-img:not(.custom-condition)")?.getAttribute("src") || "";
+    const folder = onPage.includes("/icons/conditions/")
+      ? onPage.slice(0, onPage.lastIndexOf("/") + 1)
+      : "/content/1-0-1449-0/skins/waterdeep/images/icons/conditions/";
+    return `${folder}${file}.svg`;
+  }
+  return `${window.EXTENSION_PATH || ""}assets/conditons/${name.replaceAll(" ", "_").toLowerCase()}.png`;
+}
+
 function avttShowConditionsPrompt(tokens, { rounds, countAt, autoRemove } = {}) {
   avttEnsurePromptStyles();
   document.getElementById("avtt-prompt-overlay")?.remove();
@@ -5444,13 +5459,20 @@ function avttShowConditionsPrompt(tokens, { rounds, countAt, autoRemove } = {}) 
       box.type = "checkbox";
       box.checked = count === tokens.length;
       box.indeterminate = count > 0 && count < tokens.length;
+      const icon = document.createElement("span");
+      icon.className = "avtt-cond-icon";
+      const img = document.createElement("img");
+      img.alt = "";
+      img.addEventListener("error", () => (icon.style.visibility = "hidden"));
+      img.src = avttConditionIconUrl(name);
+      icon.append(img);
       const label = document.createElement("span");
       label.className = "avtt-check-label";
       label.textContent = name;
       const extra = document.createElement("span");
       extra.className = "avtt-check-extra";
       if (box.indeterminate) extra.textContent = `${count} of ${tokens.length}`;
-      row.append(box, label, extra);
+      row.append(box, icon, label, extra);
       grid.append(row);
       rows.push({ name, box, startChecked: box.checked, startMixed: box.indeterminate });
     });
@@ -9502,6 +9524,23 @@ function avttEnsurePromptStyles() {
     .avtt-cond-grid .avtt-check-row {
       padding: 6px 8px;
       font-size: 14px;
+    }
+
+    .avtt-cond-icon {
+      display: inline-flex;
+      align-items: center;
+      justify-content: center;
+      flex: none;
+      width: 22px;
+      height: 22px;
+      border-radius: 50%;
+      background: #e9e6df;
+    }
+
+    .avtt-cond-icon img {
+      width: 15px;
+      height: 15px;
+      object-fit: contain;
     }
 
     .avtt-cond-fields {
