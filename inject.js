@@ -5415,19 +5415,14 @@ const AVTT_PROMPT_CONDITION_GROUPS = [
   ["AboveVTT Statuses", ["Concentration(Reminder)", "Reaction Used", "Flying", "Burning", "Rage", "Blessed", "Baned", "Bloodied", "Advantage", "Disadvantage", "Bardic Inspiration", "Hasted"]]
 ];
 
-// A condition's icon, as AboveVTT draws it on tokens: D&D Beyond's for the
-// official conditions (from the folder of one already on the page, if any)
-// and AboveVTT's own images for its statuses.
+// A condition's icon for the Ask on Screen checklist: the Player Tracker's
+// condition and status icons, copied (64 px) into the extension's
+// assets/prompt-icons ("Concentration(Reminder)" -> concentration.png,
+// "Reaction Used" -> reaction-used.png).
 function avttConditionIconUrl(name) {
-  if (AVTT_PROMPT_CONDITION_GROUPS[0][1].includes(name)) {
-    const file = name === "Exhaustion" ? "exhaustion" : name.toLowerCase();
-    const onPage = document.querySelector("img.condition-img:not(.custom-condition)")?.getAttribute("src") || "";
-    const folder = onPage.includes("/icons/conditions/")
-      ? onPage.slice(0, onPage.lastIndexOf("/") + 1)
-      : "/content/1-0-1449-0/skins/waterdeep/images/icons/conditions/";
-    return `${folder}${file}.svg`;
-  }
-  return `${window.EXTENSION_PATH || ""}assets/conditons/${name.replaceAll(" ", "_").toLowerCase()}.png`;
+  const id = document.documentElement.getAttribute("data-avtt-extension-id");
+  const file = name.toLowerCase().replace("(reminder)", "").trim().replaceAll(" ", "-");
+  return `chrome-extension://${id}/assets/prompt-icons/${file}.png`;
 }
 
 function avttShowConditionsPrompt(tokens, { rounds, countAt, autoRemove } = {}) {
@@ -9499,7 +9494,7 @@ function avttEnsurePromptStyles() {
     }
 
     .avtt-prompt-modal-wide {
-      width: min(560px, 100%);
+      width: min(620px, 100%);
     }
 
     .avtt-cond-groups {
@@ -9510,36 +9505,41 @@ function avttEnsurePromptStyles() {
     .avtt-cond-group-title {
       margin: 8px 0 2px;
       color: #9aa0a6;
-      font-size: 12px;
+      font-size: 14px;
       text-transform: uppercase;
       letter-spacing: 0.05em;
     }
 
     .avtt-cond-grid {
       display: grid;
-      grid-template-columns: 1fr 1fr;
+      grid-template-columns: minmax(0, 1fr) minmax(0, 1fr);
       gap: 4px;
     }
 
     .avtt-cond-grid .avtt-check-row {
-      padding: 6px 8px;
+      padding: 7px 9px;
+      font-size: 16px;
+    }
+
+    .avtt-cond-grid .avtt-check-row input {
+      width: 18px;
+      height: 18px;
+    }
+
+    .avtt-cond-grid .avtt-check-extra {
       font-size: 14px;
     }
 
     .avtt-cond-icon {
       display: inline-flex;
-      align-items: center;
-      justify-content: center;
       flex: none;
-      width: 22px;
-      height: 22px;
-      border-radius: 50%;
-      background: #e9e6df;
+      width: 26px;
+      height: 26px;
     }
 
     .avtt-cond-icon img {
-      width: 15px;
-      height: 15px;
+      width: 100%;
+      height: 100%;
       object-fit: contain;
     }
 
